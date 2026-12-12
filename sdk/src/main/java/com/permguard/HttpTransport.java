@@ -10,7 +10,6 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.PropertyNamingStrategies;
 import java.io.IOException;
 import java.io.InputStream;
-import java.net.ConnectException;
 import java.net.URI;
 import java.net.http.HttpTimeoutException;
 import java.net.http.HttpClient;
@@ -119,10 +118,10 @@ final class HttpTransport implements Client.Transport {
             throw new IllegalStateException("call Permguard HTTP endpoint: interrupted", exception);
         } catch (HttpTimeoutException exception) {
             throw Refusal.timeout(exception);
-        } catch (ConnectException exception) {
-            throw Refusal.unreachable(exception);
         } catch (IOException exception) {
-            throw new IllegalStateException("call Permguard HTTP endpoint", exception);
+            // An answer the data plane never gave: a refused, reset or closed connection, a name
+            // that does not resolve, a TLS handshake that fails, as gRPC reports them (BUG-0284).
+            throw Refusal.unreachable(exception);
         }
     }
 

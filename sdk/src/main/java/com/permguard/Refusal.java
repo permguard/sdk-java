@@ -46,7 +46,8 @@ public final class Refusal extends RuntimeException {
 
     static Refusal unreachable(Throwable cause) {
         Status.Code grpc = cause instanceof io.grpc.StatusRuntimeException held ? held.getStatus().getCode() : null;
-        return new Refusal(UNAVAILABLE, UNREACHABLE, "the data plane could not be reached: " + cause.getMessage(),
+        String reason = cause.getMessage() != null ? cause.getMessage() : cause.getClass().getSimpleName();
+        return new Refusal(UNAVAILABLE, UNREACHABLE, "the data plane could not be reached: " + reason,
                 null, grpc, cause);
     }
 

@@ -108,6 +108,7 @@ A ledger whose manifest declares other profiles is asked with the profile's name
 A deny is not an exception: it is a successful response with `decision() == false`.
 Validation, authorization, availability and server failures throw `Refusal`, with their stable `errorClass()` and `code()`.
 A call that fails in the client is a `Refusal` too, the same on HTTP and gRPC and in every Permguard SDK: class `unavailable` with code `timeout` when the call's timeout passed, code `unreachable` when the data plane could not be reached.
+Could not be reached means it never answered: a refused, reset or closed connection, a name that does not resolve, or a TLS handshake that fails.
 An interruption of the calling thread is not a refusal.
 An answer is read whatever members the data plane adds to it, as gRPC reads unknown fields; a `null` in the context is sent as it is on both transports.
 
