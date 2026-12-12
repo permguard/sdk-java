@@ -66,6 +66,10 @@ class DataPlaneE2E {
             // unsigned. The attestation's mapping is the unit tests'.
             var signed = ask("alice").requestNonce("ZTJlLW5vbmNlLTE2LWJ5dGVz").build();
             assertEquals("unauthenticated", assertThrows(Refusal.class, () -> client.evaluate(signed)).code());
+            // An empty nonce is a nonce too, on both transports: the plane refuses it as it refuses
+            // any, never answering it unsigned (BUG-0355).
+            var empty = ask("alice").requestNonce("").build();
+            assertEquals("unauthenticated", assertThrows(Refusal.class, () -> client.evaluate(empty)).code());
 
             var configuration = client.getConfiguration();
             assertFalse(configuration.version().isEmpty(), "the version");
