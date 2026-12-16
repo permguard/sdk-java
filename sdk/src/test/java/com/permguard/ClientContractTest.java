@@ -71,9 +71,11 @@ class ClientContractTest {
         }
         var garbage = answering("not json", seen);
         try (var client = new Client("http://127.0.0.1:" + garbage.getAddress().getPort())) {
-            var failure = assertThrows(IllegalStateException.class,
+            // An answer that does not read is malformed_response, class unavailable, in every SDK.
+            var failure = assertThrows(Refusal.class,
                     () -> client.evaluate(Pdp.EvaluateRequest.builder("acme", "main").build()));
-            assertEquals("decode Permguard HTTP response", failure.getMessage());
+            assertEquals(Refusal.UNAVAILABLE, failure.errorClass());
+            assertEquals(Refusal.MALFORMED_RESPONSE, failure.code());
         } finally {
             garbage.stop(0);
         }

@@ -204,7 +204,7 @@ final class Attestation {
                 }
                 var chain = certificates(certificate);
                 if (chain.length == 0) throw Refusal.usage("the attestation's certificate " + cert + " holds none");
-                var privateKey = privateKey(Secrets.read(key, "the attestation's key"), chain[0]);
+                var privateKey = privateKey(Secrets.read(key, "the private key"), chain[0]);
                 held = of(chain, privateKey, Identifier.SCHEME);
                 stamp = now;
             }

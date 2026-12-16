@@ -25,6 +25,11 @@ public final class Refusal extends RuntimeException {
      * does not name the {@code resource} as its URI SAN ({@code expectIdentifier}).
      */
     public static final String IDENTITY_MISMATCH = "identity_mismatch";
+    /**
+     * The code of an answer that does not read as the contract's: the data plane's, the Platform
+     * Plane's document or the Authority Plane's token answer ({@code client.MALFORMED_RESPONSE}).
+     */
+    public static final String MALFORMED_RESPONSE = "malformed_response";
     /** An identifier, a prefix, a reference or a resource that is not in its canonical form. */
     public static final String INVALID_ARGUMENT = "invalid_argument";
     /** A selector that is not in its canonical form, the native resource profile included. */
@@ -68,6 +73,11 @@ public final class Refusal extends RuntimeException {
         Status.Code grpc = cause instanceof io.grpc.StatusRuntimeException held ? held.getStatus().getCode() : null;
         return new Refusal(UNAVAILABLE, TIMEOUT, what + " did not answer within the call's timeout",
                 null, grpc, cause);
+    }
+
+    /** An answer that does not read as the contract's: class {@code unavailable}. */
+    static Refusal malformed(String message, Throwable cause) {
+        return new Refusal(UNAVAILABLE, MALFORMED_RESPONSE, message, null, null, cause);
     }
 
     /** A client that cannot work as configured, refused before anything is sent. */

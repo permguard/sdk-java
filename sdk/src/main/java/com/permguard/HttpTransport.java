@@ -111,8 +111,7 @@ final class HttpTransport implements Client.Transport {
                     payload = stream.readNBytes(MAX_RESPONSE_BYTES + 1);
                 }
                 if (payload.length > MAX_RESPONSE_BYTES) {
-                    throw new IllegalStateException(
-                            "Permguard HTTP response exceeds " + MAX_RESPONSE_BYTES + " bytes");
+                    throw Refusal.malformed("the data plane's answer exceeds " + MAX_RESPONSE_BYTES + " bytes", null);
                 }
                 String given = response.headers().firstValue("DPoP-Nonce").orElse(null);
                 if (given != null) nonce(given);
@@ -121,7 +120,8 @@ final class HttpTransport implements Client.Transport {
                         return json.readValue(payload, responseType);
                     } catch (IOException exception) {
                         // Not a transport failure: the answer did not decode (BUG-0273).
-                        throw new IllegalStateException("decode Permguard HTTP response", exception);
+                        throw Refusal.malformed("the data plane's answer does not read: " + exception.getMessage(),
+                                exception);
                     }
                 }
                 Refusal refusal = refusal(response.statusCode(), payload);

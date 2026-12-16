@@ -195,7 +195,7 @@ final class Session {
             stamp = "unreadable";
         }
         if (stamp.equals(keyStamp) && secretKey != null) return;
-        String text = new String(Secrets.read(file, "the access key file"), StandardCharsets.UTF_8);
+        String text = new String(Secrets.read(file, "the secret key file"), StandardCharsets.UTF_8);
         String access = null;
         String secret = null;
         for (String line : text.split("\n")) {
@@ -288,12 +288,15 @@ final class Session {
         try {
             answer = JSON.readTree(body);
         } catch (IOException exception) {
-            throw Refusal.unauthenticated("the Authority Plane answered something that is not a token answer");
+            throw Refusal.malformed("the Authority Plane's token answer does not read", exception);
         }
         String token = answer.path("access_token").asText("");
         long expiresIn = answer.path("expires_in").asLong(0);
+        if (token.isEmpty() || expiresIn <= 0) {
+            throw Refusal.malformed("the Authority Plane's token answer holds no access token and lifetime", null);
+        }
         String[] parts = token.split("\\.", -1);
-        if (parts.length != 3 || expiresIn <= 0 || !token.chars().allMatch(c -> c > 0x20 && c < 0x7f)) {
+        if (parts.length != 3 || !token.chars().allMatch(c -> c > 0x20 && c < 0x7f)) {
             throw Refusal.unauthenticated("the token endpoint issued something other than an access token");
         }
         JsonNode header = decode(parts[0]);

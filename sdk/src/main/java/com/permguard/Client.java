@@ -82,6 +82,13 @@ public final class Client implements AutoCloseable {
             planeTrust = Tls.expecting(trust, resource);
         }
         Credentials credentials = options.credentials;
+        if (credentials != null && credentials.kind == Credentials.Kind.TOKEN) {
+            if (resource == null) {
+                throw Refusal.usage("a given token is a bearer for one data plane: resource names it, and the "
+                        + "token's audience is checked against it before it is sent");
+            }
+            checkGivenToken(credentials.token, Identifier.parse(resource).toString());
+        }
         Platform platform = null;
         if (credentials != null && credentials.kind != Credentials.Kind.TOKEN) {
             if (resource == null) {
@@ -103,6 +110,35 @@ public final class Client implements AutoCloseable {
         }
         int port = uri.getPort() >= 0 ? uri.getPort() : 443;
         return new Session(uri, port, resource, credentials, trust, planeTrust, platform, timeout);
+    }
+
+    /**
+     * Refuses a given token that is not an access key's bearer for {@code resource}: an access token
+     * ({@code typ} {@code at+jwt}), bound to no key (no {@code cnf}), whose {@code aud} is the
+     * resource; refused before anything is sent, as in every Permguard SDK.
+     */
+    private static void checkGivenToken(String token, String resource) {
+        String[] parts = token.split("\\.", -1);
+        com.fasterxml.jackson.databind.JsonNode header;
+        com.fasterxml.jackson.databind.JsonNode claims;
+        try {
+            var json = new com.fasterxml.jackson.databind.ObjectMapper();
+            if (parts.length != 3) throw new IllegalArgumentException("not a JWT");
+            header = json.readTree(java.util.Base64.getUrlDecoder().decode(parts[0]));
+            claims = json.readTree(java.util.Base64.getUrlDecoder().decode(parts[1]));
+        } catch (java.io.IOException | IllegalArgumentException exception) {
+            throw Refusal.usage("the token given is not an access token, a JWT of `typ` at+jwt");
+        }
+        if (header == null || claims == null || !"at+jwt".equals(header.path("typ").asText(""))) {
+            throw Refusal.usage("the token given is not an access token, a JWT of `typ` at+jwt");
+        }
+        if (claims.has("cnf")) {
+            throw Refusal.usage("the token given is bound to a key (`cnf`): only an access key's bearer is given; "
+                    + "a credential with a key gets its own tokens");
+        }
+        if (!resource.equals(claims.path("aud").asText(null))) {
+            throw Refusal.usage("the token given is not for " + resource + ": its `aud` names another destination");
+        }
     }
 
     /** A plaintext endpoint carries no credential: a token is never sent in clear. */

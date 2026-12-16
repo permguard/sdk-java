@@ -310,15 +310,40 @@ class CredentialsTest {
         }
     }
 
-    /** A given token is sent as a bearer, never renewed; a header never carries one. */
+    /** A JWT of {@code header} and {@code claims}, its signature a placeholder the client never checks. */
+    private static String jwt(String header, String claims) {
+        var encoder = java.util.Base64.getUrlEncoder().withoutPadding();
+        return encoder.encodeToString(header.getBytes(java.nio.charset.StandardCharsets.UTF_8)) + "."
+                + encoder.encodeToString(claims.getBytes(java.nio.charset.StandardCharsets.UTF_8)) + ".c2ln";
+    }
+
+    /**
+     * A given token is sent as a bearer, never renewed; a header never carries one. It is a bearer for
+     * one data plane: the resource is required, and an access token bound to no key whose audience is
+     * the resource, else refused before anything is sent.
+     */
     @Test
     void aGivenTokenIsABearer() throws Exception {
+        String given = jwt("{\"typ\":\"at+jwt\"}", "{\"aud\":\"" + Fakes.RESOURCE + "\"}");
         try (var plane = new Fakes.HttpPlane(pki, false, List.of());
-                var client = new Client(plane.endpoint, Client.Options.builder()
-                        .credentials(Credentials.fromToken("e30.e30.c2ln")).caFile(ca).build())) {
+                var client = new Client(plane.endpoint, Client.Options.builder().resource(Fakes.RESOURCE)
+                        .credentials(Credentials.fromToken(given)).caFile(ca).build())) {
             client.evaluate(ASK);
             assertEquals("Bearer", plane.checker.seen.get(0).scheme());
         }
+        for (String refused : List.of(
+                jwt("{\"typ\":\"at+jwt\"}", "{\"aud\":\"permguard://acme.com/global/eu-west-1/data-plane/other\"}"),
+                jwt("{\"typ\":\"at+jwt\"}", "{\"aud\":\"" + Fakes.RESOURCE + "\",\"cnf\":{\"jkt\":\"x\"}}"),
+                jwt("{\"typ\":\"JWT\"}", "{\"aud\":\"" + Fakes.RESOURCE + "\"}"),
+                "opaque-token")) {
+            var options = Client.Options.builder().resource(Fakes.RESOURCE)
+                    .credentials(Credentials.fromToken(refused)).caFile(ca).build();
+            assertEquals(Refusal.USAGE, assertThrows(Refusal.class, () -> new Client("https://localhost:7443", options)).code(),
+                    refused);
+        }
+        var withoutResource = Client.Options.builder().credentials(Credentials.fromToken(given)).caFile(ca).build();
+        assertEquals(Refusal.USAGE,
+                assertThrows(Refusal.class, () -> new Client("https://localhost:7443", withoutResource)).code());
         assertThrows(IllegalArgumentException.class, () -> Client.Options.builder().header("Authorization", "Bearer x"));
         assertThrows(IllegalArgumentException.class, () -> Client.Options.builder().header("DPoP", "x"));
         assertEquals(Refusal.USAGE, assertThrows(Refusal.class, () -> Credentials.fromToken("two words")).code());
@@ -373,7 +398,17 @@ class CredentialsTest {
             Path key = keyFile();
             Files.setPosixFilePermissions(key, PosixFilePermissions.fromString("rw-rw----"));
             try (var client = new Client(plane.endpoint, options(authority, Credentials.fromSecretKeyFile(key)).build())) {
-                assertEquals(Refusal.USAGE, assertThrows(Refusal.class, () -> client.evaluate(ASK)).code());
+                var refusal = assertThrows(Refusal.class, () -> client.evaluate(ASK));
+                assertEquals(Refusal.USAGE, refusal.code());
+                assertTrue(refusal.getMessage().contains("the secret key file " + key
+                        + ": may be read by others than its owner: chmod 600 it"), refusal.getMessage());
+            }
+            // The CLI's rule: the reader's own file is named, not linked to.
+            Files.setPosixFilePermissions(key, PosixFilePermissions.fromString("rw-------"));
+            Path linked = Files.createSymbolicLink(key.resolveSibling("linked.key"), key);
+            try (var client = new Client(plane.endpoint, options(authority, Credentials.fromSecretKeyFile(linked)).build())) {
+                var refusal = assertThrows(Refusal.class, () -> client.evaluate(ASK));
+                assertTrue(refusal.getMessage().contains("is a link: name the file itself"), refusal.getMessage());
             }
             assertTrue(authority.asks.isEmpty(), "nothing read, nothing asked");
         }

@@ -102,8 +102,8 @@ final class Platform {
             throw new IllegalStateException("read the Platform Plane: interrupted", exception);
         }
         if (response.statusCode() != 200) {
-            throw new Refusal("unavailable", "unavailable",
-                    "the Platform Plane answered HTTP " + response.statusCode(), response.statusCode(), null, null);
+            throw Refusal.malformed("the Platform Plane's document could not be read: it answered HTTP "
+                    + response.statusCode(), null);
         }
         if (response.body().length > MAX_BYTES) throw malformed("larger than 1 MiB");
         return parse(response.body());
@@ -156,7 +156,6 @@ final class Platform {
     }
 
     private static Refusal malformed(String why) {
-        return new Refusal("unavailable", "unavailable", "the Platform Plane's document is refused: " + why,
-                null, null, null);
+        return Refusal.malformed("the Platform Plane's document is refused: " + why, null);
     }
 }

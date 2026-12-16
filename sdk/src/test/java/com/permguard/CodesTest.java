@@ -32,6 +32,7 @@ class CodesTest {
         Map<String, String> held = new HashMap<>();
         held.put(Refusal.TIMEOUT, Refusal.UNAVAILABLE);
         held.put(Refusal.CONNECT_FAILED, Refusal.UNAVAILABLE);
+        held.put(Refusal.MALFORMED_RESPONSE, Refusal.UNAVAILABLE);
         held.put(Refusal.IDENTITY_MISMATCH, Refusal.CONFLICT);
         held.put(Refusal.TLS_CLIENT_CERTIFICATE_REQUIRED, "validation");
         held.put(Refusal.USAGE, "validation");
