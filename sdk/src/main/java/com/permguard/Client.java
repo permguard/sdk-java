@@ -3,17 +3,35 @@
 
 package com.permguard;
 
-import io.grpc.ChannelCredentials;
 import java.net.URI;
-import java.net.http.HttpClient;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
-import javax.net.ssl.SSLContext;
+import javax.net.ssl.X509TrustManager;
 
-/** A reusable synchronous client for the Permguard native PDP v1 interface. */
+/**
+ * A reusable synchronous client for the Permguard native PDP v1 interface of one data plane.
+ *
+ * <p>With {@link Credentials} the client asks for its own token, toward the data plane's identifier,
+ * its {@code resource}, at the Authority Plane the Platform Plane names
+ * ({@code PERMGUARD_PLATFORM_ENDPOINT}), and renews it before it expires:
+ *
+ * <pre>{@code
+ * var options = Client.Options.builder()
+ *         .resource("permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01")
+ *         .credentials(Credentials.fromEnv())
+ *         .build();
+ * try (var client = new Client("grpcs://dp-01.billing.acme.internal:7443", options)) {
+ *     var response = client.evaluate(request);
+ * }
+ * }</pre>
+ */
 public final class Client implements AutoCloseable {
+    /** The Platform Plane's address, where the client reads its Authority Plane's. */
+    public static final String PLATFORM_ENDPOINT = "PERMGUARD_PLATFORM_ENDPOINT";
+
     private final Transport transport;
     private final Duration timeout;
 
@@ -35,12 +53,65 @@ public final class Client implements AutoCloseable {
             throw new IllegalArgumentException("Permguard endpoint requires a host");
         }
         this.timeout = positive(options.timeout, "timeout");
-        this.transport = switch (uri.getScheme().toLowerCase()) {
-            case "http", "https" -> new HttpTransport(uri, options);
-            case "grpc", "grpcs" -> new GrpcTransport(uri, options);
-            default -> throw new IllegalArgumentException(
-                    "unsupported Permguard endpoint scheme " + uri.getScheme());
-        };
+        String scheme = uri.getScheme().toLowerCase(java.util.Locale.ROOT);
+        boolean tls = scheme.equals("https") || scheme.equals("grpcs");
+        if (!tls && !scheme.equals("http") && !scheme.equals("grpc")) {
+            throw new IllegalArgumentException("unsupported Permguard endpoint scheme " + uri.getScheme());
+        }
+        Session session = tls ? session(uri, options) : plaintext(options);
+        this.transport = scheme.startsWith("http")
+                ? new HttpTransport(uri, options, session)
+                : new GrpcTransport(uri, options, session);
+    }
+
+    /** The session of a TLS endpoint: its trust, and the credential when there is one. */
+    private Session session(URI uri, Options options) {
+        X509TrustManager trust = options.trustedCertificates == null
+                ? Tls.defaultTrust() : Tls.trust(options.trustedCertificates);
+        String resource = options.resource;
+        if (resource != null) {
+            Identifier identifier = Identifier.parse(resource);
+            if (!identifier.kind().equals("data-plane")) {
+                throw new Refusal("validation", Refusal.INVALID_ARGUMENT,
+                        resource + ": a client asks a data plane, whose identifier is the resource", null, null, null);
+            }
+        }
+        X509TrustManager planeTrust = trust;
+        if (options.expectIdentifier) {
+            if (resource == null) throw Refusal.usage("expectIdentifier needs the data plane's identifier: resource");
+            planeTrust = Tls.expecting(trust, resource);
+        }
+        Credentials credentials = options.credentials;
+        Platform platform = null;
+        if (credentials != null && credentials.kind != Credentials.Kind.TOKEN) {
+            if (resource == null) {
+                throw Refusal.usage("a client that obtains its token names the data plane's identifier: resource");
+            }
+            String platformEndpoint = options.platformEndpoint != null
+                    ? options.platformEndpoint : System.getenv(PLATFORM_ENDPOINT);
+            if (platformEndpoint == null || platformEndpoint.isBlank()) {
+                throw Refusal.usage("a client that obtains its token reads its Authority Plane at the Platform Plane: "
+                        + PLATFORM_ENDPOINT + " or platformEndpoint");
+            }
+            URI platformUri;
+            try {
+                platformUri = URI.create(platformEndpoint);
+            } catch (IllegalArgumentException exception) {
+                throw Refusal.usage("the Platform Plane's endpoint is https://<host>[:<port>], not " + platformEndpoint);
+            }
+            platform = new Platform(platformUri, trust, timeout);
+        }
+        int port = uri.getPort() >= 0 ? uri.getPort() : 443;
+        return new Session(uri, port, resource, credentials, trust, planeTrust, platform, timeout);
+    }
+
+    /** A plaintext endpoint carries no credential: a token is never sent in clear. */
+    private static Session plaintext(Options options) {
+        if (options.credentials != null || options.expectIdentifier || options.trustedCertificates != null) {
+            throw Refusal.usage("credentials, trusted certificates and expectIdentifier are for https:// and "
+                    + "grpcs:// endpoints: a token is never sent in clear");
+        }
+        return null;
     }
 
     public Pdp.EvaluateResponse evaluate(Pdp.EvaluateRequest request) {
@@ -85,16 +156,20 @@ public final class Client implements AutoCloseable {
     public static final class Options {
         final Duration timeout;
         final Map<String, String> headers;
-        final HttpClient httpClient;
-        final SSLContext httpSslContext;
-        final ChannelCredentials grpcCredentials;
+        final String resource;
+        final Credentials credentials;
+        final String platformEndpoint;
+        final Path trustedCertificates;
+        final boolean expectIdentifier;
 
         private Options(Builder builder) {
             this.timeout = builder.timeout;
             this.headers = Map.copyOf(builder.headers);
-            this.httpClient = builder.httpClient;
-            this.httpSslContext = builder.httpSslContext;
-            this.grpcCredentials = builder.grpcCredentials;
+            this.resource = builder.resource;
+            this.credentials = builder.credentials;
+            this.platformEndpoint = builder.platformEndpoint;
+            this.trustedCertificates = builder.trustedCertificates;
+            this.expectIdentifier = builder.expectIdentifier;
         }
 
         public static Builder builder() { return new Builder(); }
@@ -102,15 +177,18 @@ public final class Client implements AutoCloseable {
         public static final class Builder {
             private Duration timeout = Duration.ofSeconds(5);
             private final Map<String, String> headers = new LinkedHashMap<>();
-            private HttpClient httpClient;
-            private SSLContext httpSslContext;
-            private ChannelCredentials grpcCredentials;
+            private String resource;
+            private Credentials credentials;
+            private String platformEndpoint;
+            private Path trustedCertificates;
+            private boolean expectIdentifier;
 
             public Builder timeout(Duration value) { timeout = positive(value, "timeout"); return this; }
             /**
              * A static header, also sent as gRPC metadata. A name the transports cannot carry alike
              * is refused here, the same for both (BUG-0316): one the SDK sets itself
-             * ({@code content-type}, {@code accept}), one a transport owns ({@code host},
+             * ({@code content-type}, {@code accept}, and {@code authorization} and {@code dpop},
+             * which {@link #credentials} sets), one a transport owns ({@code host},
              * {@code content-length}, {@code te}, {@code grpc-*}), a binary gRPC one
              * ({@code *-bin}), or one that is not an HTTP token.
              */
@@ -122,11 +200,11 @@ public final class Client implements AutoCloseable {
                     throw new IllegalArgumentException("header name `" + name + "` is not an HTTP token");
                 }
                 if (java.util.Set.of("content-type", "accept", "host", "content-length", "te",
-                                "connection", "transfer-encoding").contains(lower)
+                                "connection", "transfer-encoding", "authorization", "dpop").contains(lower)
                         || lower.startsWith("grpc-")
                         || lower.endsWith("-bin")) {
-                    throw new IllegalArgumentException(
-                            "header `" + name + "` is set by the SDK or its transport, or is binary gRPC metadata");
+                    throw new IllegalArgumentException("header `" + name + "` is set by the SDK or its transport, "
+                            + "or is binary gRPC metadata; a token is given with credentials");
                 }
                 if (!value.chars().allMatch(c -> c >= 0x20 && c < 0x7f)) {
                     throw new IllegalArgumentException("header `" + name + "` has a value that is not printable ASCII");
@@ -134,15 +212,25 @@ public final class Client implements AutoCloseable {
                 headers.put(lower, value);
                 return this;
             }
-            public Builder httpClient(HttpClient value) { httpClient = Objects.requireNonNull(value); return this; }
-            public Builder httpSslContext(SSLContext value) {
-                httpSslContext = Objects.requireNonNull(value);
-                return this;
-            }
-            public Builder grpcCredentials(ChannelCredentials value) {
-                grpcCredentials = Objects.requireNonNull(value);
-                return this;
-            }
+            /**
+             * The data plane's identifier, {@code permguard://…/data-plane/<name>}: the destination
+             * its token is asked for. The SDK never takes it from what the server says.
+             */
+            public Builder resource(String identifier) { resource = Objects.requireNonNull(identifier); return this; }
+            /** What the client proves who it is with; none for a listener that needs no token. */
+            public Builder credentials(Credentials value) { credentials = Objects.requireNonNull(value); return this; }
+            /** The Platform Plane's address, in place of {@value Client#PLATFORM_ENDPOINT}. */
+            public Builder platformEndpoint(String url) { platformEndpoint = Objects.requireNonNull(url); return this; }
+            /**
+             * The certificates, PEM, that every server the client reaches is trusted under, in place
+             * of the platform's default ones: the data plane, the Platform Plane and the Authority Plane.
+             */
+            public Builder trustedCertificates(Path pem) { trustedCertificates = Objects.requireNonNull(pem); return this; }
+            /**
+             * Trust the data plane only when its certificate's URI SAN is the {@link #resource}, so a
+             * decision is proved to come from that Plane ({@code expect_identifier}).
+             */
+            public Builder expectIdentifier(boolean value) { expectIdentifier = value; return this; }
             public Options build() { return new Options(this); }
         }
     }

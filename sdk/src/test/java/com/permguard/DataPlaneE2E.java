@@ -9,14 +9,16 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.nio.file.Path;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 
 /**
- * Against a real data plane: {@code scripts/e2e-server.sh} starts it from the Permguard release
- * PERMGUARD_CONTRACT pins, serving a ledger {@code e2e/policies} that permits {@code User:alice} to
- * {@code read} (BUG-0077). Its name keeps it out of {@code mvn test}; run it with
- * {@code mvn test -Dtest=DataPlaneE2E}.
+ * Against a real data plane: {@code scripts/e2e-server.sh} runs the Permguard PERMGUARD_CONTRACT
+ * pins, its data plane on TLS over HTTP ({@code E2E_HTTPS}) and on mutual TLS over gRPC
+ * ({@code E2E_GRPCS_MTLS}), serving a ledger {@code e2e/policies} that permits {@code User:alice} to
+ * {@code read} (BUG-0077), and writes the variables below to its {@code e2e.env}. Its name keeps it
+ * out of {@code mvn test}; run it with {@code mvn test -Dtest=DataPlaneE2E}.
  */
 class DataPlaneE2E {
     private static Pdp.EvaluateRequest.Builder ask(String id) {
@@ -27,20 +29,20 @@ class DataPlaneE2E {
     }
 
     /**
-     * Over both transports: a permit with its decision evidence, a deny, a batch, a refusal, a
-     * request for a signed response, and the discovery document (BUG-0077, BUG-0274).
+     * Without a credential, as development grants {@code decision.evaluate} to every caller: a
+     * permit with its decision evidence, a deny, a batch, a refusal, a request for a signed response,
+     * and the discovery document (BUG-0077, BUG-0274).
      */
     @Test
     void againstARealDataPlane() throws Exception {
-        for (var variable : List.of("E2E_HTTP", "E2E_GRPC")) {
-            var endpoint = System.getenv(variable);
-            assertNotNull(endpoint, "E2E_HTTP and E2E_GRPC name the data plane scripts/e2e-server.sh started");
-            overOneTransport(endpoint);
-        }
+        var endpoint = System.getenv("E2E_HTTPS");
+        assertNotNull(endpoint, "E2E_HTTPS and the rest of e2e.env name what scripts/e2e-server.sh started");
+        overOneTransport(endpoint);
     }
 
     private static void overOneTransport(String endpoint) throws Exception {
-        try (var client = new Client(endpoint)) {
+        var options = Client.Options.builder().trustedCertificates(Path.of(System.getenv("E2E_CA"))).build();
+        try (var client = new Client(endpoint, options)) {
             var permit = client.evaluate(ask("alice").build());
             assertTrue(permit.decision(), "alice reads");
             assertNotNull(permit.context().evidence(), "the decision's evidence");
@@ -76,6 +78,62 @@ class DataPlaneE2E {
             assertFalse(configuration.stage().isEmpty(), "the stage");
             assertTrue(configuration.limits().getOrDefault("max_evaluations", 0L) > 0, "the limits");
             assertFalse(configuration.responseSigning().state().isEmpty(), "the response signing");
+        }
+    }
+
+    /**
+     * With a certificate as the credential: the SDK reads the Authority Plane at the Platform Plane,
+     * asks its token toward the data plane's identifier and sends it as the listener's profile asks,
+     * a DPoP-bound token with its proof on the TLS listener ({@code E2E_HTTPS}) and a
+     * certificate-bound one beside the certificate on the mTLS listener ({@code E2E_GRPCS_MTLS}).
+     * {@code scripts/e2e-server.sh} serves both and names the developer's certificate it attests.
+     */
+    @Test
+    void withACertificateOnTlsAndMutualTls() throws Exception {
+        var platform = System.getenv("E2E_PLATFORM");
+        assertNotNull(platform, "E2E_PLATFORM names the Platform Plane");
+        var credentials = Credentials.fromFiles(Path.of(System.getenv("E2E_CERT")), Path.of(System.getenv("E2E_KEY")));
+        var options = Client.Options.builder()
+                .resource(System.getenv("E2E_RESOURCE"))
+                .credentials(credentials)
+                .platformEndpoint(platform)
+                .trustedCertificates(Path.of(System.getenv("E2E_CA")))
+                .build();
+        // E2E_GRPCS, a gRPC listener on TLS, when the server runs one.
+        for (var variable : List.of("E2E_HTTPS", "E2E_GRPCS", "E2E_GRPCS_MTLS")) {
+            if (System.getenv(variable) == null) continue;
+            try (var client = new Client(System.getenv(variable), options)) {
+                assertTrue(client.evaluate(ask("alice").build()).decision(), variable + ": alice reads");
+                assertFalse(client.evaluate(ask("bob").build()).decision(), variable + ": bob reads");
+                // An authenticated caller is answered signed.
+                var signed = client.evaluate(ask("alice").requestNonce("ZTJlLW5vbmNlLTE2LWJ5dGVz").build());
+                assertNotNull(signed.attestation(), variable + ": a signed answer");
+            }
+        }
+    }
+
+    /**
+     * With an access key: a bearer toward the TLS listener; toward the mTLS listener it is refused
+     * before anything is sent, {@code tls_client_certificate_required}. {@code E2E_KEY_FILE} names
+     * a service account's key file whose rights give {@code evaluator} on the data plane.
+     */
+    @Test
+    void withAnAccessKey() throws Exception {
+        var keyFile = System.getenv("E2E_KEY_FILE");
+        assertNotNull(keyFile, "E2E_KEY_FILE names a service account's key file");
+        var options = Client.Options.builder()
+                .resource(System.getenv("E2E_RESOURCE"))
+                .credentials(Credentials.fromKeyFile(Path.of(keyFile)))
+                .platformEndpoint(System.getenv("E2E_PLATFORM"))
+                .trustedCertificates(Path.of(System.getenv("E2E_CA")))
+                .build();
+        try (var client = new Client(System.getenv("E2E_HTTPS"), options)) {
+            assertTrue(client.evaluate(ask("alice").build()).decision(), "alice reads");
+            assertFalse(client.evaluate(ask("bob").build()).decision(), "bob reads");
+        }
+        try (var client = new Client(System.getenv("E2E_GRPCS_MTLS"), options)) {
+            assertEquals(Refusal.TLS_CLIENT_CERTIFICATE_REQUIRED,
+                    assertThrows(Refusal.class, () -> client.evaluate(ask("alice").build())).code());
         }
     }
 }

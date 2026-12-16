@@ -1,0 +1,35 @@
+// Copyright (c) 2022 Nitro Agility S.r.l.
+// SPDX-License-Identifier: Apache-2.0
+
+// The part of the SPIFFE Workload API (SPIFFE Workload API, section 5) the SDK reads: the
+// X.509-SVIDs a workload is entitled to. The messages keep the tags of the SPIFFE project's
+// `workload.proto`, and no package, so the method is `/SpiffeWorkloadAPI/FetchX509SVID`; the
+// members the SDK never reads, the CRLs and the federated bundles, are left out and skipped on read.
+
+syntax = "proto3";
+
+option java_package = "com.permguard.internal.spiffe";
+option java_multiple_files = true;
+option java_outer_classname = "WorkloadProto";
+
+service SpiffeWorkloadAPI {
+  // Every X.509-SVID the workload is entitled to, again on every rotation.
+  rpc FetchX509SVID(X509SVIDRequest) returns (stream X509SVIDResponse);
+}
+
+message X509SVIDRequest {}
+
+message X509SVIDResponse {
+  repeated X509SVID svids = 1;
+}
+
+message X509SVID {
+  string spiffe_id = 1;
+  // The SVID and its intermediates, ASN.1 DER one after the other, the SVID first.
+  bytes x509_svid = 2;
+  // The SVID's private key, PKCS#8 DER.
+  bytes x509_svid_key = 3;
+  // The trust bundle of its trust domain, ASN.1 DER.
+  bytes bundle = 4;
+  string hint = 5;
+}
