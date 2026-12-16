@@ -193,10 +193,12 @@ class CredentialsTest {
     void aTokenIsRenewedAheadAndTheHeldOneServesWhileTheAuthorityPlaneFails() throws Exception {
         try (var authority = new Fakes.Authority(pki); var plane = new Fakes.HttpPlane(pki, false, List.of());
                 var client = new Client(plane.endpoint, options(authority, certificate("orders", 3600)).build())) {
-            authority.expiresIn = 3;
+            // Six seconds, renewed two ahead: four seconds on, in whole seconds four or five have
+            // passed, so the token is due for renewal and still valid.
+            authority.expiresIn = 6;
             assertTrue(client.evaluate(ASK).decision());
             assertEquals(1, authority.asks.size());
-            Thread.sleep(2_100);
+            Thread.sleep(4_200);
             authority.down = true;
             assertTrue(client.evaluate(ASK).decision(), "renewal failed: the held token serves");
             authority.down = false;
