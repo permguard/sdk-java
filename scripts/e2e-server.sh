@@ -64,19 +64,21 @@ path, offset = sys.argv[1], int(sys.argv[2])
 text = open(path).read()
 # The data plane on TLS: HTTP asks no client certificate, gRPC on a port of its own asks one.
 # The control plane on TLS too, where the CLI's administrator and developer send their tokens.
+# Each serves its own attestation, which the CLI and a client expecting the identifier prove by its
+# URI SAN.
 listeners = {
-    "controlPlane": ("6443", "6443", ""),
-    "dataPlane": ("7443", "7444", "\n        client_auth: attestation"),
+    "controlPlane": ("6443", "6443", "", "control-plane"),
+    "dataPlane": ("7443", "7444", "\n        client_auth: attestation", "data-plane"),
 }
-for section, (http, grpc, grpc_auth) in listeners.items():
+for section, (http, grpc, grpc_auth, attestation) in listeners.items():
     plain = (f"{section}:\n  public:\n    http:\n      enabled: true\n      addr: 127.0.0.1:{http}\n"
              f"    grpc:\n      enabled: true\n      addr: 127.0.0.1:{http}\n")
     secure = (f"{section}:\n  public:\n    http:\n      enabled: true\n      addr: 127.0.0.1:{http}\n"
               f"      public_url: \"https://localhost:{http}\"\n"
-              f"      tls:\n        cert: tls/server.pem\n        key: tls/server.key\n"
+              f"      tls:\n        cert: tls/{attestation}.pem\n        key: tls/{attestation}.key\n"
               f"    grpc:\n      enabled: true\n      addr: 127.0.0.1:{grpc}\n"
               f"      public_url: \"https://localhost:{grpc}\"\n"
-              f"      tls:\n        cert: tls/server.pem\n        key: tls/server.key{grpc_auth}\n")
+              f"      tls:\n        cert: tls/{attestation}.pem\n        key: tls/{attestation}.key{grpc_auth}\n")
     if plain not in text:
         sys.exit(f"config.local.yml no longer has the {section} listeners this script rewrites")
     text = text.replace(plain, secure)

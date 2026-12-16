@@ -38,6 +38,7 @@ final class PdpMapper {
         }
         if (value.requestId() != null) builder.setRequestId(value.requestId());
         if (value.requestNonce() != null) builder.setRequestNonce(value.requestNonce());
+        if (value.tenant() != null) builder.setTenant(value.tenant());
         return builder.build();
     }
 

@@ -73,6 +73,14 @@ class DataPlaneE2E {
             var empty = ask("alice").requestNonce("").build();
             assertEquals("unauthenticated", assertThrows(Refusal.class, () -> client.evaluate(empty)).code());
 
+            // The tenant beside the zone: `application`, the zone's own, decides as when left out;
+            // another tenant holds no such zone, and this plane does not serve it.
+            assertTrue(client.evaluate(ask("alice").tenant("application").build()).decision(),
+                    "alice reads, the tenant named");
+            var elsewhere = ask("alice").tenant("0198f2aa-0000-7000-8000-000000000077").build();
+            assertEquals("ledger_not_served",
+                    assertThrows(Refusal.class, () -> client.evaluate(elsewhere)).code());
+
             var configuration = client.getConfiguration();
             assertFalse(configuration.version().isEmpty(), "the version");
             assertFalse(configuration.stage().isEmpty(), "the stage");

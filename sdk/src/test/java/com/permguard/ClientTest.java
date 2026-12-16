@@ -64,6 +64,13 @@ class ClientTest {
                     () -> client.evaluate(Pdp.EvaluateRequest.builder("acme", "conflict").build()));
             assertEquals("conflict", conflict.errorClass());
             assertEquals(409, conflict.httpStatus());
+
+            // The tenant beside the zone reaches the plane, which holds nothing of that one.
+            var elsewhere = assertThrows(
+                    Refusal.class,
+                    () -> client.evaluate(Pdp.EvaluateRequest.builder("acme", "documents").tenant(ELSEWHERE).build()));
+            assertEquals("ledger_not_served", elsewhere.code());
+            assertEquals(404, elsewhere.httpStatus());
         } finally {
             server.stop(0);
         }
@@ -100,6 +107,13 @@ class ClientTest {
                     () -> client.evaluate(Pdp.EvaluateRequest.builder("acme", "conflict").build()));
             assertEquals("conflict", conflict.errorClass());
             assertEquals(Status.Code.FAILED_PRECONDITION, conflict.grpcCode());
+
+            // The tenant beside the zone reaches the plane, which holds nothing of that one.
+            var elsewhere = assertThrows(
+                    Refusal.class,
+                    () -> client.evaluate(Pdp.EvaluateRequest.builder("acme", "documents").tenant(ELSEWHERE).build()));
+            assertEquals("ledger_not_served", elsewhere.code());
+            assertEquals(Status.Code.NOT_FOUND, elsewhere.grpcCode());
         } finally {
             server.shutdownNow().awaitTermination();
         }
@@ -139,6 +153,19 @@ class ClientTest {
         }
     }
 
+    /** A tenant other than {@code application}, which the test planes hold nothing of. */
+    private static final String ELSEWHERE = "0198f2aa-0000-7000-8000-000000000077";
+
+    /** The tenant beside the zone crosses to gRPC as written, and is empty when left out. */
+    @Test
+    void theTenantBesideTheZoneIsMappedAsWritten() {
+        var mapper = new PdpMapper(new ObjectMapper());
+        assertEquals(ELSEWHERE,
+                mapper.request(Pdp.EvaluateRequest.builder("acme", "documents").tenant(ELSEWHERE).build())
+                        .getTenant());
+        assertEquals("", mapper.request(Pdp.EvaluateRequest.builder("acme", "documents").build()).getTenant());
+    }
+
     @Test
     void endpointsRejectEmbeddedCredentials() {
         assertThrows(IllegalArgumentException.class, () -> new Client("http://user:secret@pdp.example"));
@@ -157,7 +184,10 @@ class ClientTest {
                     """;
         } else {
             String request = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
-            if (request.contains("\"ledger\":\"bad\"")) {
+            if (request.contains("\"tenant\":\"" + ELSEWHERE + "\"")) {
+                status = 404;
+                response = "{\"class\":\"not_found\",\"code\":\"ledger_not_served\",\"message\":\"not served\"}";
+            } else if (request.contains("\"ledger\":\"bad\"")) {
                 status = 400;
                 response = "{\"class\":\"validation\",\"code\":\"ledger_invalid\",\"message\":\"bad ledger\"}";
             } else if (request.contains("\"ledger\":\"conflict\"")) {
@@ -178,6 +208,17 @@ class ClientTest {
             extends PolicyDecisionPointGrpc.PolicyDecisionPointImplBase {
         @Override
         public void evaluate(EvaluateRequest request, StreamObserver<EvaluateResponse> observer) {
+            if (request.getTenant().equals(ELSEWHERE)) {
+                var trailers = new Metadata();
+                trailers.put(
+                        Metadata.Key.of("permguard-error-class", Metadata.ASCII_STRING_MARSHALLER),
+                        "not_found");
+                trailers.put(
+                        Metadata.Key.of("permguard-error-code", Metadata.ASCII_STRING_MARSHALLER),
+                        "ledger_not_served");
+                observer.onError(Status.NOT_FOUND.withDescription("not served").asRuntimeException(trailers));
+                return;
+            }
             if (request.getLedger().equals("bad")) {
                 var trailers = new Metadata();
                 trailers.put(
