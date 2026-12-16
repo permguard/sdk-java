@@ -1,9 +1,9 @@
 # Copyright (c) 2022 Nitro Agility S.r.l.
 # SPDX-License-Identifier: Apache-2.0
 
-# The SDK speaks the contract of the Permguard release PERMGUARD_CONTRACT pins, and works against
-# that release's data plane (BUG-0077). It runs on every push and pull request, not only on a
-# release, so a drift is seen when it is made.
+# The SDK speaks the contract of the Permguard PERMGUARD_CONTRACT pins, a release tag or a commit,
+# and works against that Permguard's data plane (BUG-0077). It runs on every push and pull request,
+# not only on a release, so a drift is seen when it is made. A commit is built from its source.
 
 name: Contract
 
@@ -17,12 +17,12 @@ permissions:
 
 jobs:
   contract:
-    name: The contract is the pinned release's
+    name: The contract is the pinned one's
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: pdp.proto is the one PERMGUARD_CONTRACT names
-        run: bash scripts/check-contract.sh sdk/src/main/proto/permguard/data/v1/pdp.proto
+      - name: pdp.proto and the shared vectors are the ones PERMGUARD_CONTRACT names
+        run: bash scripts/check-contract.sh
 
   e2e:
     name: Against a real data plane
@@ -33,14 +33,18 @@ jobs:
         with:
           java-version: '17'
           distribution: 'temurin'
-      - name: The pinned release, serving a ledger
-        run: echo "E2E_DIR=$(bash scripts/e2e-server.sh "$RUNNER_TEMP/permguard")" >> "$GITHUB_ENV"
-      - name: Permit, deny, batch and refusals over HTTP and gRPC
+      - name: The Rust toolchain, when the pinned Permguard is a commit built from source
+        run: rustup update stable
+      - name: The pinned Permguard, its binaries and configuration
+        run: bash scripts/e2e-server.sh prepare "$RUNNER_TEMP/permguard"
+      - name: The server, serving
+        run: |
+          nohup bash scripts/e2e-server.sh serve "$RUNNER_TEMP/permguard" > "$RUNNER_TEMP/server.log" 2>&1 &
+          bash scripts/e2e-server.sh setup "$RUNNER_TEMP/permguard"
+          cat "$RUNNER_TEMP/permguard/e2e.env" >> "$GITHUB_ENV"
+      - name: Anonymous, a certificate and an access key, over HTTP and gRPC, on TLS and mutual TLS
         working-directory: sdk
-        env:
-          E2E_HTTP: http://127.0.0.1:7443
-          E2E_GRPC: grpc://127.0.0.1:7443
         run: mvn --batch-mode test -Dtest=DataPlaneE2E
       - name: The server's log
         if: failure()
-        run: tail -100 "$RUNNER_TEMP/permguard/server.log"
+        run: tail -100 "$RUNNER_TEMP/server.log"

@@ -22,9 +22,15 @@ includes:
     optional: true
 
 tasks:
-  proto:
+  test:
+    desc: Run the SDK's tests, the conformance with the shared vectors among them.
     cmds:
-      - make protoc
+      - mvn -f sdk/pom.xml test
+
+  check:contract:
+    desc: Check that pdp.proto and the shared vectors are the ones PERMGUARD_CONTRACT names.
+    cmds:
+      - bash scripts/check-contract.sh
 
   notices:
     desc: Regenerate THIRD_PARTY_NOTICES.md from the resolved dependencies.

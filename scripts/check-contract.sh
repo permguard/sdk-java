@@ -2,20 +2,36 @@
 # Copyright (c) 2022 Nitro Agility S.r.l.
 # SPDX-License-Identifier: Apache-2.0
 #
-# Checks that this SDK's copy of `pdp.proto` is the contract of the Permguard release
-# PERMGUARD_CONTRACT names, byte for byte once the language's own `option` lines are left out
-# (BUG-0077). Usage: scripts/check-contract.sh <the SDK's pdp.proto>
+# Checks that this SDK carries the contract of the Permguard PERMGUARD_CONTRACT names, a release
+# tag or a commit (BUG-0077): its copy of `pdp.proto`, byte for byte once the language's own
+# `option` lines are left out, and its copies of the shared vectors the conformance tests read,
+# `contracts/vectors/identifiers.json` and `selectors.json`, byte for byte.
+# Usage: scripts/check-contract.sh
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
-copy="$1"
-tag="$(tr -d '[:space:]' < "$root/PERMGUARD_CONTRACT")"
+ref="$(tr -d '[:space:]' < "$root/PERMGUARD_CONTRACT")"
+raw="https://raw.githubusercontent.com/permguard/permguard/${ref}"
 pinned="$(mktemp)"
 trap 'rm -f "$pinned"' EXIT
-curl -fsSL "https://raw.githubusercontent.com/permguard/permguard/${tag}/contracts/proto/permguard/data/v1/pdp.proto" \
-  -o "$pinned"
-if ! grep -v '^option ' "$copy" | diff -u "$pinned" -; then
-  echo "${copy} is not the pdp.proto of Permguard ${tag}: copy it again from the release and regenerate" >&2
-  exit 1
+failed=0
+
+proto="$root/sdk/src/main/proto/permguard/data/v1/pdp.proto"
+curl -fsSL "$raw/contracts/proto/permguard/data/v1/pdp.proto" -o "$pinned"
+if grep -v '^option ' "$proto" | diff -u "$pinned" -; then
+  echo "pdp.proto is the one of Permguard ${ref}"
+else
+  echo "pdp.proto is not the one of Permguard ${ref}: copy it again and regenerate" >&2
+  failed=1
 fi
-echo "${copy} is the pdp.proto of Permguard ${tag}"
+
+for vectors in identifiers.json selectors.json; do
+  curl -fsSL "$raw/contracts/vectors/${vectors}" -o "$pinned"
+  if diff -u "$pinned" "$root/sdk/src/test/resources/vectors/${vectors}"; then
+    echo "${vectors} is the one of Permguard ${ref}"
+  else
+    echo "${vectors} is not the one of Permguard ${ref}: copy it again" >&2
+    failed=1
+  fi
+done
+exit "$failed"
