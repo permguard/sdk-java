@@ -148,7 +148,7 @@ class ClientContractTest {
                     var refusal = assertThrows(Refusal.class,
                             () -> client.evaluate(Pdp.EvaluateRequest.builder("acme", "main").build()));
                     assertEquals(Refusal.UNAVAILABLE, refusal.errorClass(), endpoint);
-                    assertEquals(Refusal.UNREACHABLE, refusal.code(), endpoint);
+                    assertEquals(Refusal.CONNECT_FAILED, refusal.code(), endpoint);
                 }
             }
         } finally {
@@ -212,7 +212,7 @@ class ClientContractTest {
                     var refusal = assertThrows(Refusal.class,
                             () -> client.evaluate(Pdp.EvaluateRequest.builder("acme", "main").build()), endpoint);
                     assertEquals(Refusal.UNAVAILABLE, refusal.errorClass(), endpoint);
-                    assertEquals(Refusal.UNREACHABLE, refusal.code(), endpoint);
+                    assertEquals(Refusal.CONNECT_FAILED, refusal.code(), endpoint);
                 }
             }
         }

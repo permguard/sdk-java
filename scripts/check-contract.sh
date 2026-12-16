@@ -5,7 +5,8 @@
 # Checks that this SDK carries the contract of the Permguard PERMGUARD_CONTRACT names, a release
 # tag or a commit (BUG-0077): its copy of `pdp.proto`, byte for byte once the language's own
 # `option` lines are left out, and its copies of the shared vectors the conformance tests read,
-# `contracts/vectors/identifiers.json` and `selectors.json`, byte for byte.
+# `contracts/vectors/identifiers.json` and `selectors.json`, and of the registry of stable codes,
+# `contracts/codes.json`, byte for byte.
 # Usage: scripts/check-contract.sh
 set -euo pipefail
 
@@ -34,4 +35,11 @@ for vectors in identifiers.json selectors.json; do
     failed=1
   fi
 done
+curl -fsSL "$raw/contracts/codes.json" -o "$pinned"
+if diff -u "$pinned" "$root/sdk/src/test/resources/contracts/codes.json"; then
+  echo "codes.json is the one of Permguard ${ref}"
+else
+  echo "codes.json is not the one of Permguard ${ref}: copy it again" >&2
+  failed=1
+fi
 exit "$failed"

@@ -122,7 +122,10 @@ final class GrpcTransport implements Client.Transport {
             ChannelCredentials credentials = wire == null
                     ? InsecureChannelCredentials.create()
                     : TlsChannelCredentials.newBuilder().keyManager(wire.keys()).trustManager(wire.trust()).build();
-            channel = Grpc.newChannelBuilderForAddress(endpoint.getHost(), port, credentials).build();
+            // The channel connects to the data plane itself: no proxy of the environment.
+            channel = Grpc.newChannelBuilderForAddress(endpoint.getHost(), port, credentials)
+                    .proxyDetector(address -> null)
+                    .build();
             channelWire = wire;
             nonce = null;
         }
@@ -155,7 +158,7 @@ final class GrpcTransport implements Client.Transport {
                     return Refusal.timeout(exception);
                 }
                 case UNAVAILABLE -> {
-                    return Refusal.unreachable(exception);
+                    return Refusal.connectFailed(exception);
                 }
                 case CANCELLED -> {
                     return new IllegalStateException("call Permguard gRPC endpoint: cancelled", exception);

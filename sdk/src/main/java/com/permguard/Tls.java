@@ -29,7 +29,7 @@ import javax.net.ssl.X509TrustManager;
 
 /**
  * The TLS of every connection the SDK opens. The server is trusted by its DNS name, under the
- * trusted certificates the client is given or the platform's default ones; with an attestation the
+ * CA file the client is given or the JDK's trusted certificates; with an attestation the
  * client always offers its certificate, and a listener that asks for it runs mTLS (the listener's
  * profile, learnt from the handshake, never from configuration).
  */
@@ -60,10 +60,10 @@ final class Tls {
             for (X509Certificate certificate : Attestation.certificates(Files.readAllBytes(pem))) {
                 store.setCertificateEntry("trusted-" + index++, certificate);
             }
-            if (index == 0) throw Refusal.usage("the trusted certificates " + pem + " hold none");
+            if (index == 0) throw Refusal.usage("the CA file " + pem + " holds no certificate");
             return trust(store);
         } catch (IOException | GeneralSecurityException exception) {
-            throw Refusal.usage("the trusted certificates " + pem + " cannot be read: " + exception.getMessage());
+            throw Refusal.usage("the CA file " + pem + " cannot be read: " + exception.getMessage());
         }
     }
 
@@ -101,6 +101,20 @@ final class Tls {
         }
     }
 
+    /**
+     * An HTTP client of {@code context}, when given. It speaks HTTP/2, one connection per server
+     * that a request and its DPoP nonce retry share, and connects to the server itself: no proxy
+     * stands between the client and the listener whose profile, attestation and nonce the
+     * connection carries.
+     */
+    static java.net.http.HttpClient http(SSLContext context) {
+        var builder = java.net.http.HttpClient.newBuilder()
+                .version(java.net.http.HttpClient.Version.HTTP_2)
+                .proxy(java.net.http.HttpClient.Builder.NO_PROXY);
+        if (context != null) builder.sslContext(context);
+        return builder.build();
+    }
+
     /** The key manager a context offers its attestation with. */
     static Showing keyManager(Attestation attested) {
         return new Showing(attested, new AtomicBoolean());
@@ -125,7 +139,7 @@ final class Tls {
         } catch (IOException exception) {
             // A listener that asked and refused the handshake asked all the same: an access key
             // offers no certificate to a listener that requires one.
-            if (!asked.get()) throw Refusal.unreachable(exception);
+            if (!asked.get()) throw Refusal.connectFailed(exception);
         }
         return asked.get() ? Listener.MTLS : Listener.TLS;
     }
@@ -178,6 +192,13 @@ final class Tls {
         }
     }
 
+    /** A server whose certificate is not the identifier expected: reached, and not the Plane named. */
+    static final class IdentityMismatch extends CertificateException {
+        IdentityMismatch(String message) {
+            super(message);
+        }
+    }
+
     /** Trusts as its delegate does, and only a server whose one URI SAN is the identifier expected. */
     private static final class ExpectingTrust extends X509ExtendedTrustManager {
         private final X509ExtendedTrustManager delegate;
@@ -198,7 +219,8 @@ final class Tls {
                     .map(name -> (String) name.get(1))
                     .toList();
             if (!uris.equals(List.of(identifier))) {
-                throw new CertificateException("the server does not attest " + identifier);
+                throw new IdentityMismatch("the server is not " + identifier
+                        + ": its certificate names no such URI SAN");
             }
         }
 

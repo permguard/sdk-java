@@ -233,9 +233,7 @@ final class Session {
         ProofKey key = profile == Profile.DPOP ? (attested != null ? attested.proofKey : bound) : null;
         String url = document.url().resolve(TOKEN_PATH).toString();
         // The certificate goes to the token endpoint, which asks for one without requiring it.
-        var client = HttpClient.newBuilder()
-                .sslContext(Tls.context(trust, attested, new AtomicBoolean()))
-                .build();
+        var client = Tls.http(Tls.context(trust, attested, new AtomicBoolean()));
         HttpResponse<byte[]> answer = send(client, url, form.toString(), basic, key, authorityNonce);
         if (key != null && answer.statusCode() == 400 && Refusal.USE_DPOP_NONCE.equals(error(answer.body()))) {
             String nonce = answer.headers().firstValue("DPoP-Nonce").orElse(null);
@@ -276,7 +274,7 @@ final class Session {
         } catch (HttpTimeoutException exception) {
             throw Refusal.timeout("the Authority Plane", exception);
         } catch (IOException exception) {
-            throw Refusal.unreachable("the Authority Plane", exception);
+            throw Refusal.connectFailed("the Authority Plane", exception);
         } catch (InterruptedException exception) {
             Thread.currentThread().interrupt();
             throw new IllegalStateException("obtain a token: interrupted", exception);

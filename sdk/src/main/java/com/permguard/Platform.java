@@ -52,7 +52,7 @@ final class Platform {
             throw Refusal.usage("the Platform Plane's endpoint is https://<host>[:<port>], not " + endpoint);
         }
         this.endpoint = endpoint;
-        this.client = HttpClient.newBuilder().sslContext(Tls.context(trust, null, new java.util.concurrent.atomic.AtomicBoolean())).build();
+        this.client = Tls.http(Tls.context(trust, null, new java.util.concurrent.atomic.AtomicBoolean()));
         this.timeout = timeout;
         this.refresh = refresh;
     }
@@ -96,7 +96,7 @@ final class Platform {
         } catch (HttpTimeoutException exception) {
             throw Refusal.timeout("the Platform Plane", exception);
         } catch (IOException exception) {
-            throw Refusal.unreachable("the Platform Plane", exception);
+            throw Refusal.connectFailed("the Platform Plane", exception);
         } catch (InterruptedException exception) {
             Thread.currentThread().interrupt();
             throw new IllegalStateException("read the Platform Plane: interrupted", exception);

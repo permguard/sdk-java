@@ -28,7 +28,7 @@ public final class Check {
             options.resource(env.get("PERMGUARD_DATA_PLANE")).credentials(Credentials.fromEnv());
         }
         if (env.get("PERMGUARD_TLS_CA_FILE") != null) {
-            options.trustedCertificates(Path.of(env.get("PERMGUARD_TLS_CA_FILE")));
+            options.caFile(Path.of(env.get("PERMGUARD_TLS_CA_FILE")));
         }
         try (var client = new Client(endpoint, options.build())) {
             var request = Pdp.EvaluateRequest.builder("acme", "main-ledger")

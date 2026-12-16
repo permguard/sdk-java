@@ -66,8 +66,8 @@ public final class Client implements AutoCloseable {
 
     /** The session of a TLS endpoint: its trust, and the credential when there is one. */
     private Session session(URI uri, Options options) {
-        X509TrustManager trust = options.trustedCertificates == null
-                ? Tls.defaultTrust() : Tls.trust(options.trustedCertificates);
+        X509TrustManager trust = options.caFile == null
+                ? Tls.defaultTrust() : Tls.trust(options.caFile);
         String resource = options.resource;
         if (resource != null) {
             Identifier identifier = Identifier.parse(resource);
@@ -107,8 +107,8 @@ public final class Client implements AutoCloseable {
 
     /** A plaintext endpoint carries no credential: a token is never sent in clear. */
     private static Session plaintext(Options options) {
-        if (options.credentials != null || options.expectIdentifier || options.trustedCertificates != null) {
-            throw Refusal.usage("credentials, trusted certificates and expectIdentifier are for https:// and "
+        if (options.credentials != null || options.expectIdentifier || options.caFile != null) {
+            throw Refusal.usage("credentials, caFile and expectIdentifier are for https:// and "
                     + "grpcs:// endpoints: a token is never sent in clear");
         }
         return null;
@@ -159,7 +159,7 @@ public final class Client implements AutoCloseable {
         final String resource;
         final Credentials credentials;
         final String platformEndpoint;
-        final Path trustedCertificates;
+        final Path caFile;
         final boolean expectIdentifier;
 
         private Options(Builder builder) {
@@ -168,7 +168,7 @@ public final class Client implements AutoCloseable {
             this.resource = builder.resource;
             this.credentials = builder.credentials;
             this.platformEndpoint = builder.platformEndpoint;
-            this.trustedCertificates = builder.trustedCertificates;
+            this.caFile = builder.caFile;
             this.expectIdentifier = builder.expectIdentifier;
         }
 
@@ -180,7 +180,7 @@ public final class Client implements AutoCloseable {
             private String resource;
             private Credentials credentials;
             private String platformEndpoint;
-            private Path trustedCertificates;
+            private Path caFile;
             private boolean expectIdentifier;
 
             public Builder timeout(Duration value) { timeout = positive(value, "timeout"); return this; }
@@ -222,10 +222,11 @@ public final class Client implements AutoCloseable {
             /** The Platform Plane's address, in place of {@value Client#PLATFORM_ENDPOINT}. */
             public Builder platformEndpoint(String url) { platformEndpoint = Objects.requireNonNull(url); return this; }
             /**
-             * The certificates, PEM, that every server the client reaches is trusted under, in place
-             * of the platform's default ones: the data plane, the Platform Plane and the Authority Plane.
+             * A PEM file of the authorities every server the client reaches is trusted under, read
+             * when the client is built, in place of the JDK's: the data plane, the Platform Plane and
+             * the Authority Plane.
              */
-            public Builder trustedCertificates(Path pem) { trustedCertificates = Objects.requireNonNull(pem); return this; }
+            public Builder caFile(Path pem) { caFile = Objects.requireNonNull(pem); return this; }
             /**
              * Trust the data plane only when its certificate's URI SAN is the {@link #resource}, so a
              * decision is proved to come from that Plane ({@code expect_identifier}).

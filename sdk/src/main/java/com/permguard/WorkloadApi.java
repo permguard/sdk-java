@@ -70,7 +70,7 @@ final class WorkloadApi implements Attestation.Source {
             if (!answers.hasNext()) throw Refusal.unauthenticated("the Workload API at " + socket + " gave no SVID");
             return choose(answers.next().getSvidsList());
         } catch (StatusRuntimeException exception) {
-            throw Refusal.unreachable("the SPIFFE Workload API at " + socket, exception);
+            throw Refusal.connectFailed("the SPIFFE Workload API at " + socket, exception);
         } finally {
             call.detach(previous);
             call.cancel(null);
@@ -84,7 +84,7 @@ final class WorkloadApi implements Attestation.Source {
         if (spiffeId == null) {
             if (svids.size() != 1) {
                 throw Refusal.usage("the Workload API at " + socket + " gives " + svids.size()
-                        + " SVIDs: name the one to use with Credentials.fromWorkloadApi(socket, spiffeId)");
+                        + " SVIDs: name the one to use with Credentials.fromSpiffe(socket, spiffeId)");
             }
             chosen = svids.get(0);
         } else {
@@ -126,6 +126,7 @@ final class WorkloadApi implements Attestation.Source {
         if ("tcp".equals(uri.getScheme()) && uri.getHost() != null && uri.getPort() > 0
                 && (uri.getPath() == null || uri.getPath().isEmpty())) {
             return Grpc.newChannelBuilderForAddress(uri.getHost(), uri.getPort(), InsecureChannelCredentials.create())
+                    .proxyDetector(address -> null)
                     .build();
         }
         throw Refusal.usage("the Workload API is unix:///<path> or tcp://<address>:<port>, not " + socket);

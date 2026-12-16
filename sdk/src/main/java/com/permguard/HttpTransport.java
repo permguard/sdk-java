@@ -30,7 +30,11 @@ final class HttpTransport implements Client.Transport {
     private final Session session;
     private HttpClient client;
     private Session.Wire clientWire;
-    /** The listener's last {@code DPoP-Nonce}, signed into the next proof. */
+    /**
+     * The last {@code DPoP-Nonce} of the client's connection, signed into the next proof. The
+     * client speaks HTTP/2, one connection to the data plane that every call and its retry share,
+     * so the nonce is the connection's as far as the JDK lets a client tell (D-WP27-3).
+     */
     private String nonce;
 
     HttpTransport(URI endpoint, Client.Options options, Session session) {
@@ -141,16 +145,14 @@ final class HttpTransport implements Client.Transport {
         } catch (IOException exception) {
             // An answer the data plane never gave: a refused, reset or closed connection, a name
             // that does not resolve, a TLS handshake that fails, as gRPC reports them (BUG-0284).
-            throw Refusal.unreachable(exception);
+            throw Refusal.connectFailed(exception);
         }
     }
 
     /** The HTTP client of {@code wire}'s TLS: a new certificate or SVID is a new client, so a new connection. */
     private synchronized HttpClient client(Session.Wire wire) {
         if (client == null || wire != clientWire) {
-            var builder = HttpClient.newBuilder();
-            if (wire != null) builder.sslContext(wire.context());
-            client = builder.build();
+            client = Tls.http(wire == null ? null : wire.context());
             clientWire = wire;
             nonce = null;
         }

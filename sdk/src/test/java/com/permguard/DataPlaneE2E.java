@@ -41,7 +41,7 @@ class DataPlaneE2E {
     }
 
     private static void overOneTransport(String endpoint) throws Exception {
-        var options = Client.Options.builder().trustedCertificates(Path.of(System.getenv("E2E_CA"))).build();
+        var options = Client.Options.builder().caFile(Path.of(System.getenv("E2E_CA"))).build();
         try (var client = new Client(endpoint, options)) {
             var permit = client.evaluate(ask("alice").build());
             assertTrue(permit.decision(), "alice reads");
@@ -97,7 +97,7 @@ class DataPlaneE2E {
                 .resource(System.getenv("E2E_RESOURCE"))
                 .credentials(credentials)
                 .platformEndpoint(platform)
-                .trustedCertificates(Path.of(System.getenv("E2E_CA")))
+                .caFile(Path.of(System.getenv("E2E_CA")))
                 .build();
         // E2E_GRPCS, a gRPC listener on TLS, when the server runs one.
         for (var variable : List.of("E2E_HTTPS", "E2E_GRPCS", "E2E_GRPCS_MTLS")) {
@@ -123,9 +123,9 @@ class DataPlaneE2E {
         assertNotNull(keyFile, "E2E_KEY_FILE names a service account's key file");
         var options = Client.Options.builder()
                 .resource(System.getenv("E2E_RESOURCE"))
-                .credentials(Credentials.fromKeyFile(Path.of(keyFile)))
+                .credentials(Credentials.fromSecretKeyFile(Path.of(keyFile)))
                 .platformEndpoint(System.getenv("E2E_PLATFORM"))
-                .trustedCertificates(Path.of(System.getenv("E2E_CA")))
+                .caFile(Path.of(System.getenv("E2E_CA")))
                 .build();
         try (var client = new Client(System.getenv("E2E_HTTPS"), options)) {
             assertTrue(client.evaluate(ask("alice").build()).decision(), "alice reads");

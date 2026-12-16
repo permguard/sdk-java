@@ -46,7 +46,7 @@ class CredentialsTest {
                 .resource(Fakes.RESOURCE)
                 .credentials(credentials)
                 .platformEndpoint(authority.url)
-                .trustedCertificates(ca);
+                .caFile(ca);
     }
 
     private Credentials certificate(String name, long seconds) throws Exception {
@@ -138,7 +138,7 @@ class CredentialsTest {
     void anAccessKeyIsABearerOnTlsAndRefusedOnMutualTls() throws Exception {
         try (var authority = new Fakes.Authority(pki); var tls = new Fakes.HttpPlane(pki, false, List.of());
                 var mtls = new Fakes.GrpcPlane(pki, true)) {
-            var options = options(authority, Credentials.fromKeyFile(keyFile())).build();
+            var options = options(authority, Credentials.fromSecretKeyFile(keyFile())).build();
             try (var client = new Client(tls.endpoint, options)) {
                 assertTrue(client.evaluate(ASK).decision());
             }
@@ -157,7 +157,7 @@ class CredentialsTest {
     @Test
     void anAccessKeyBindsAKeyWhereTheAuthorityPlaneBindsEveryToken() throws Exception {
         try (var authority = new Fakes.Authority(pki); var plane = new Fakes.HttpPlane(pki, false, List.of());
-                var client = new Client(plane.endpoint, options(authority, Credentials.fromKeyFile(keyFile())).build())) {
+                var client = new Client(plane.endpoint, options(authority, Credentials.fromSecretKeyFile(keyFile())).build())) {
             authority.bindEveryToken = true;
             assertTrue(client.evaluate(ASK).decision());
             assertEquals("DPoP", plane.checker.seen.get(plane.checker.seen.size() - 1).scheme());
@@ -252,9 +252,21 @@ class CredentialsTest {
                 assertTrue(client.evaluate(ASK).decision());
             }
             try (var client = new Client(wrong.endpoint, options)) {
-                assertEquals(Refusal.UNREACHABLE, assertThrows(Refusal.class, () -> client.evaluate(ASK)).code());
+                var refusal = assertThrows(Refusal.class, () -> client.evaluate(ASK));
+                assertEquals(Refusal.IDENTITY_MISMATCH, refusal.code());
+                assertEquals(Refusal.CONFLICT, refusal.errorClass());
             }
             assertTrue(wrong.checker.seen.isEmpty(), "nothing sent to another Plane");
+        }
+        // Over gRPC too: a data plane whose certificate names no URI SAN is not the resource.
+        try (var authority = new Fakes.Authority(pki); var unnamed = new Fakes.GrpcPlane(pki, false)) {
+            var options = options(authority, certificate("orders", 3600)).expectIdentifier(true).build();
+            try (var client = new Client(unnamed.endpoint, options)) {
+                var refusal = assertThrows(Refusal.class, () -> client.evaluate(ASK));
+                assertEquals(Refusal.IDENTITY_MISMATCH, refusal.code());
+                assertEquals(Refusal.CONFLICT, refusal.errorClass());
+            }
+            assertTrue(unnamed.checker.seen.isEmpty(), "nothing sent to another Plane");
         }
     }
 
@@ -303,13 +315,13 @@ class CredentialsTest {
     void aGivenTokenIsABearer() throws Exception {
         try (var plane = new Fakes.HttpPlane(pki, false, List.of());
                 var client = new Client(plane.endpoint, Client.Options.builder()
-                        .credentials(Credentials.bearer("e30.e30.c2ln")).trustedCertificates(ca).build())) {
+                        .credentials(Credentials.fromToken("e30.e30.c2ln")).caFile(ca).build())) {
             client.evaluate(ASK);
             assertEquals("Bearer", plane.checker.seen.get(0).scheme());
         }
         assertThrows(IllegalArgumentException.class, () -> Client.Options.builder().header("Authorization", "Bearer x"));
         assertThrows(IllegalArgumentException.class, () -> Client.Options.builder().header("DPoP", "x"));
-        assertEquals(Refusal.USAGE, assertThrows(Refusal.class, () -> Credentials.bearer("two words")).code());
+        assertEquals(Refusal.USAGE, assertThrows(Refusal.class, () -> Credentials.fromToken("two words")).code());
     }
 
     /** A client is refused before anything is sent when it cannot work: a credential in clear, no resource, no Platform Plane. */
@@ -344,7 +356,7 @@ class CredentialsTest {
                 Map.of(Credentials.SECRET_KEY_FILE, "k", Credentials.TLS_CERT_FILE, "c", Credentials.TLS_KEY_FILE, "k"))) {
             assertEquals(Refusal.USAGE, assertThrows(Refusal.class, () -> Credentials.fromEnv(env)).code(), env.toString());
         }
-        assertFalse(Credentials.bearer("e30.e30.c2ln").toString().contains("e30"), "a token is never printed");
+        assertFalse(Credentials.fromToken("e30.e30.c2ln").toString().contains("e30"), "a token is never printed");
     }
 
     /** SEC-015: a private key or a secret key file others may read is refused. */
@@ -360,7 +372,7 @@ class CredentialsTest {
             }
             Path key = keyFile();
             Files.setPosixFilePermissions(key, PosixFilePermissions.fromString("rw-rw----"));
-            try (var client = new Client(plane.endpoint, options(authority, Credentials.fromKeyFile(key)).build())) {
+            try (var client = new Client(plane.endpoint, options(authority, Credentials.fromSecretKeyFile(key)).build())) {
                 assertEquals(Refusal.USAGE, assertThrows(Refusal.class, () -> client.evaluate(ASK)).code());
             }
             assertTrue(authority.asks.isEmpty(), "nothing read, nothing asked");

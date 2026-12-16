@@ -9,22 +9,29 @@ import io.grpc.Status;
 public final class Refusal extends RuntimeException {
     /**
      * The class of a call that failed in the client, the same on HTTP and gRPC and in every
-     * Permguard SDK: {@link #TIMEOUT} when the call's timeout passed, {@link #UNREACHABLE} when
-     * the data plane could not be reached. A caller's own interruption or cancellation is not a
+     * Permguard SDK: {@link #TIMEOUT} when the call's timeout passed, {@link #CONNECT_FAILED}
+     * when the server could not be reached. A caller's own interruption or cancellation is not a
      * refusal.
      */
     public static final String UNAVAILABLE = "unavailable";
     /** The code of a call whose timeout passed in the client. */
     public static final String TIMEOUT = "timeout";
-    /** The code of a call whose data plane could not be reached. */
-    public static final String UNREACHABLE = "unreachable";
+    /** The code of a call whose server could not be reached ({@code client.CONNECT_FAILED}). */
+    public static final String CONNECT_FAILED = "connect_failed";
+    /** The class of a server that is reached but is not the Plane the client named. */
+    public static final String CONFLICT = "conflict";
+    /**
+     * The code of a server that is reached but is not the Plane the client named: its certificate
+     * does not name the {@code resource} as its URI SAN ({@code expectIdentifier}).
+     */
+    public static final String IDENTITY_MISMATCH = "identity_mismatch";
     /** An identifier, a prefix, a reference or a resource that is not in its canonical form. */
     public static final String INVALID_ARGUMENT = "invalid_argument";
     /** A selector that is not in its canonical form, the native resource profile included. */
     public static final String INVALID_SELECTOR = "invalid_selector";
     /** A client configured in a way it cannot work: no credential, two, a missing setting. */
     public static final String USAGE = "usage";
-    /** An access key toward a listener that asks for a client certificate. */
+    /** An access key or a given token toward a listener that asks for a client certificate. */
     public static final String TLS_CLIENT_CERTIFICATE_REQUIRED = "tls_client_certificate_required";
     /** No token the client may send: an attestation expired, or a token that is not the one asked. */
     public static final String UNAUTHENTICATED = "unauthenticated";
@@ -73,15 +80,24 @@ public final class Refusal extends RuntimeException {
         return new Refusal("authorization", UNAUTHENTICATED, message, null, null, null);
     }
 
-    static Refusal unreachable(Throwable cause) {
-        return unreachable("the data plane", cause);
+    static Refusal connectFailed(Throwable cause) {
+        return connectFailed("the data plane", cause);
     }
 
-    /** {@code what}, the data plane, the Platform Plane or the Authority Plane, could not be reached. */
-    static Refusal unreachable(String what, Throwable cause) {
+    /**
+     * {@code what}, the data plane, the Platform Plane or the Authority Plane, could not be
+     * reached; or it was, and its certificate is not the identifier expected, which is a server
+     * reached that is not the Plane named ({@link #IDENTITY_MISMATCH}).
+     */
+    static Refusal connectFailed(String what, Throwable cause) {
         Status.Code grpc = cause instanceof io.grpc.StatusRuntimeException held ? held.getStatus().getCode() : null;
+        for (Throwable reason = cause; reason != null; reason = reason.getCause()) {
+            if (reason instanceof Tls.IdentityMismatch mismatch) {
+                return new Refusal(CONFLICT, IDENTITY_MISMATCH, mismatch.getMessage(), null, grpc, cause);
+            }
+        }
         String reason = cause.getMessage() != null ? cause.getMessage() : cause.getClass().getSimpleName();
-        return new Refusal(UNAVAILABLE, UNREACHABLE, what + " could not be reached: " + reason,
+        return new Refusal(UNAVAILABLE, CONNECT_FAILED, what + " could not be reached: " + reason,
                 null, grpc, cause);
     }
 

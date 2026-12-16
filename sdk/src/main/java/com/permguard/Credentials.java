@@ -16,13 +16,13 @@ import java.util.Objects;
  * <table>
  *   <caption>Credentials</caption>
  *   <tr><th>Credential</th><th>Environment</th><th>Token</th></tr>
- *   <tr><td>{@link #fromKeyFile access key}</td><td>{@code PERMGUARD_SECRET_KEY_FILE}</td>
+ *   <tr><td>{@link #fromSecretKeyFile access key}</td><td>{@code PERMGUARD_SECRET_KEY_FILE}</td>
  *       <td>a bearer, toward TLS listeners only</td></tr>
  *   <tr><td>{@link #fromFiles certificate}</td><td>{@code PERMGUARD_TLS_CERT_FILE}, {@code PERMGUARD_TLS_KEY_FILE}</td>
  *       <td>bound to its key: {@code cnf.x5t#S256} toward mTLS, {@code cnf.jkt} with a DPoP proof toward TLS</td></tr>
- *   <tr><td>{@link #fromWorkloadApi SPIFFE}</td><td>{@code SPIFFE_ENDPOINT_SOCKET}</td>
+ *   <tr><td>{@link #fromSpiffe SPIFFE}</td><td>{@code SPIFFE_ENDPOINT_SOCKET}</td>
  *       <td>bound to the X.509-SVID's key, as a certificate's</td></tr>
- *   <tr><td>{@link #bearer token}</td><td>none: given by the caller</td>
+ *   <tr><td>{@link #fromToken token}</td><td>none: given by the caller</td>
  *       <td>sent as given, never renewed: an access key's bearer, toward TLS listeners only</td></tr>
  * </table>
  *
@@ -88,9 +88,9 @@ public final class Credentials {
             throw Refusal.usage("the environment names more than one credential, " + String.join(", ", found)
                     + ": a client proves who it is with one");
         }
-        if (secret != null) return fromKeyFile(Path.of(secret));
+        if (secret != null) return fromSecretKeyFile(Path.of(secret));
         if (cert != null) return fromFiles(Path.of(cert), Path.of(key));
-        return fromWorkloadApi(socket, null);
+        return fromSpiffe(socket, null);
     }
 
     /**
@@ -107,7 +107,7 @@ public final class Credentials {
      * A service account's access key file, as {@code permguard authority keys create} writes it:
      * {@code access_key: pgak_…} and {@code secret_key: pgsk_…}. Read again when it changes.
      */
-    public static Credentials fromKeyFile(Path secretKeyFile) {
+    public static Credentials fromSecretKeyFile(Path secretKeyFile) {
         Objects.requireNonNull(secretKeyFile, "secretKeyFile");
         return new Credentials(Kind.ACCESS_KEY, secretKeyFile, null, null, null, null, null);
     }
@@ -117,7 +117,7 @@ public final class Credentials {
      * {@code tcp://host:port}: the one with {@code spiffeId}, or the only one when {@code spiffeId}
      * is {@code null}. Fetched again at half its validity.
      */
-    public static Credentials fromWorkloadApi(String socket, String spiffeId) {
+    public static Credentials fromSpiffe(String socket, String spiffeId) {
         Objects.requireNonNull(socket, "socket");
         if (spiffeId != null && !spiffeId.startsWith("spiffe://")) {
             throw Refusal.usage("a SPIFFE ID starts with spiffe://");
@@ -129,7 +129,7 @@ public final class Credentials {
      * A token obtained elsewhere, sent as {@code authorization: Bearer}, never renewed: only an
      * access key's token, toward a TLS listener.
      */
-    public static Credentials bearer(String token) {
+    public static Credentials fromToken(String token) {
         Objects.requireNonNull(token, "token");
         if (token.isEmpty() || !token.chars().allMatch(c -> c > 0x20 && c < 0x7f)) {
             throw Refusal.usage("a token is one printable word");

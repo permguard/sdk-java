@@ -81,9 +81,9 @@ class WorkloadApiTest {
                 var mtls = new Fakes.GrpcPlane(pki, true)) {
             var options = Client.Options.builder()
                     .resource(Fakes.RESOURCE)
-                    .credentials(Credentials.fromWorkloadApi("tcp://127.0.0.1:" + api.getPort(), null))
+                    .credentials(Credentials.fromSpiffe("tcp://127.0.0.1:" + api.getPort(), null))
                     .platformEndpoint(authority.url)
-                    .trustedCertificates(ca)
+                    .caFile(ca)
                     .build();
             for (var endpoint : List.of(tls.endpoint, mtls.endpoint)) {
                 try (var client = new Client(endpoint, options)) {
@@ -121,6 +121,6 @@ class WorkloadApiTest {
                     () -> new WorkloadApi(socket, null, java.time.Duration.ofSeconds(1)).current()).code(), socket);
         }
         assertEquals(Refusal.USAGE, assertThrows(Refusal.class,
-                () -> Credentials.fromWorkloadApi("unix:///s", "acme.com/ns/checkout")).code());
+                () -> Credentials.fromSpiffe("unix:///s", "acme.com/ns/checkout")).code());
     }
 }
