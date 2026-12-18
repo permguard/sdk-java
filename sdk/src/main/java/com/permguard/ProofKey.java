@@ -26,7 +26,9 @@ import java.util.Map;
 /**
  * The key a DPoP proof (RFC 9449) is signed with: an attestation's own key, checked to be its
  * certificate's, or the key an access key's tokens are bound to. {@code ES256} for EC P-256,
- * {@code ES384} for P-384, {@code EdDSA} for Ed25519, {@code PS256} for RSA.
+ * {@code ES384} for P-384, {@code EdDSA} for Ed25519, {@code PS256} for RSA. Its header and claims are
+ * written in the members' order below, the specification's, so an Ed25519 proof is Permguard's DPoP
+ * vectors' to the byte.
  *
  * <table>
  *   <caption>A proof</caption>
@@ -70,23 +72,23 @@ final class ProofKey {
                 default -> throw Refusal.usage("an EC attestation key is P-256 or P-384, not a curve of " + bits + " bits");
             };
             alg = bits == 256 ? "ES256" : "ES384";
-            jwk.put("crv", crv);
             jwk.put("kty", "EC");
+            jwk.put("crv", crv);
             jwk.put("x", b64(unsigned(ec.getW().getAffineX(), size)));
             jwk.put("y", b64(unsigned(ec.getW().getAffineY(), size)));
         } else if (certified instanceof RSAPublicKey rsa) {
             alg = "PS256";
-            jwk.put("e", b64(unsigned(rsa.getPublicExponent(), 0)));
             jwk.put("kty", "RSA");
             jwk.put("n", b64(unsigned(rsa.getModulus(), 0)));
+            jwk.put("e", b64(unsigned(rsa.getPublicExponent(), 0)));
         } else if (certified.getAlgorithm().equals("Ed25519") || certified.getAlgorithm().equals("EdDSA")) {
             byte[] spki = certified.getEncoded();
             if (spki.length != 44 || !Arrays.equals(Arrays.copyOf(spki, 12), ED25519_SPKI_PREFIX)) {
                 throw Refusal.usage("an EdDSA attestation key is Ed25519");
             }
             alg = "EdDSA";
-            jwk.put("crv", "Ed25519");
             jwk.put("kty", "OKP");
+            jwk.put("crv", "Ed25519");
             jwk.put("x", b64(Arrays.copyOfRange(spki, 12, 44)));
         } else {
             throw Refusal.usage("the attestation's key is none a proof is signed with (EC P-256, P-384, Ed25519 or RSA)");
@@ -110,22 +112,33 @@ final class ProofKey {
         }
     }
 
+    /** The algorithm its proofs name. */
+    String alg() { return alg; }
+
+    /** The public JWK its proofs carry. */
+    Map<String, String> jwk() { return jwk; }
+
     /** The RFC 7638 thumbprint of its public key: the {@code cnf.jkt} a token bound to it carries. */
     String jkt() { return jkt; }
 
     /** A proof for {@code htm} on {@code htu}, beside {@code accessToken} when there is one, with the listener's {@code nonce}. */
     String proof(String htm, String htu, String accessToken, String nonce) {
+        byte[] jti = new byte[16];
+        RANDOM.nextBytes(jti);
+        return proof(htm, htu, accessToken, nonce, b64(jti), System.currentTimeMillis() / 1000);
+    }
+
+    /** {@link #proof(String, String, String, String)} with its {@code jti} and {@code iat} given: what the DPoP vectors fix. */
+    String proof(String htm, String htu, String accessToken, String nonce, String jti, long iat) {
         var header = new LinkedHashMap<String, Object>();
         header.put("typ", "dpop+jwt");
         header.put("alg", alg);
         header.put("jwk", jwk);
         var claims = new LinkedHashMap<String, Object>();
-        byte[] jti = new byte[16];
-        RANDOM.nextBytes(jti);
-        claims.put("jti", b64(jti));
+        claims.put("jti", jti);
         claims.put("htm", htm);
         claims.put("htu", htu);
-        claims.put("iat", System.currentTimeMillis() / 1000);
+        claims.put("iat", iat);
         if (nonce != null) claims.put("nonce", nonce);
         if (accessToken != null) claims.put("ath", b64(sha256(accessToken.getBytes(StandardCharsets.US_ASCII))));
         try {
@@ -174,10 +187,27 @@ final class ProofKey {
         };
     }
 
-    /** The RFC 7638 thumbprint of {@code jwk}, whose members are given in lexicographic order. */
-    static String thumbprint(Map<String, String> jwk) {
+    /**
+     * The RFC 7638 thumbprint of {@code jwk}: the SHA-256 of its required members, in lexicographic
+     * order, without spaces; any other member is left out. A key of a type a proof never carries, a
+     * symmetric key among them, has none.
+     */
+    static String thumbprint(Map<String, ?> jwk) {
+        String[] members = switch (String.valueOf(jwk.get("kty"))) {
+            case "EC" -> new String[] {"crv", "kty", "x", "y"};
+            case "OKP" -> new String[] {"crv", "kty", "x"};
+            case "RSA" -> new String[] {"e", "kty", "n"};
+            default -> throw new IllegalArgumentException("a " + jwk.get("kty") + " key has no thumbprint a proof names");
+        };
+        var required = new LinkedHashMap<String, String>();
+        for (String member : members) {
+            if (!(jwk.get(member) instanceof String value)) {
+                throw new IllegalArgumentException("the JWK has no " + member);
+            }
+            required.put(member, value);
+        }
         try {
-            return b64(sha256(JSON.writeValueAsBytes(jwk)));
+            return b64(sha256(JSON.writeValueAsBytes(required)));
         } catch (java.io.IOException exception) {
             throw new IllegalStateException("encode a JWK", exception);
         }

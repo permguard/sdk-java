@@ -231,7 +231,7 @@ final class Session {
                     (encode(accessKey) + ":" + encode(secretKey)).getBytes(StandardCharsets.UTF_8));
         }
         ProofKey key = profile == Profile.DPOP ? (attested != null ? attested.proofKey : bound) : null;
-        String url = document.url().resolve(TOKEN_PATH).toString();
+        String url = tokenUrl(document.url());
         // The certificate goes to the token endpoint, which asks for one without requiring it.
         var client = Tls.http(Tls.context(trust, attested, new AtomicBoolean()));
         HttpResponse<byte[]> answer = send(client, url, form.toString(), basic, key, authorityNonce);
@@ -254,6 +254,11 @@ final class Session {
             throw refusal(answer.statusCode(), answer.body(), attested);
         }
         return check(answer.body(), profile, key, attested, document, now);
+    }
+
+    /** The Authority Plane's token endpoint at {@code authority}: the URL a token request's DPoP proof names. */
+    static String tokenUrl(URI authority) {
+        return authority.resolve(TOKEN_PATH).toString();
     }
 
     private HttpResponse<byte[]> send(HttpClient client, String url, String form, String basic, ProofKey key,

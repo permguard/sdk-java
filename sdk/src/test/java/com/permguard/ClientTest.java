@@ -171,6 +171,26 @@ class ClientTest {
         assertThrows(IllegalArgumentException.class, () -> new Client("http://user:secret@pdp.example"));
     }
 
+    /**
+     * An HTTP endpoint may name the path a gateway serves the data plane under: every call goes below
+     * it, its trailing {@code /} left out. A gRPC endpoint names none.
+     */
+    @Test
+    void anHttpEndpointPathIsWhereItsCallsGo() throws Exception {
+        var seenPath = new AtomicReference<String>();
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", exchange -> handleHttp(exchange, seenPath));
+        server.start();
+        try (var client = new Client("http://127.0.0.1:" + server.getAddress().getPort() + "/billing/")) {
+            assertTrue(client.evaluate(Pdp.EvaluateRequest.builder("acme", "documents").build()).decision());
+            assertEquals("/billing/access/v1/evaluation", seenPath.get());
+        } finally {
+            server.stop(0);
+        }
+        assertThrows(IllegalArgumentException.class, () -> new Client("grpc://127.0.0.1:7443/billing"));
+        assertThrows(IllegalArgumentException.class, () -> new Client("https://127.0.0.1:7443/billing?x=1"));
+    }
+
     private static void handleHttp(HttpExchange exchange, AtomicReference<String> seenPath)
             throws IOException {
         seenPath.set(exchange.getRequestURI().getPath());

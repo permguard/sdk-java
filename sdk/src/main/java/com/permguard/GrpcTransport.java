@@ -78,7 +78,7 @@ final class GrpcTransport implements Client.Transport {
         Session.Wire wire = secure ? session.wire() : null;
         ManagedChannel current = channel(wire);
         String proofNonce = nonce();
-        String htu = "https://" + endpoint.getHost() + (port == 443 ? "" : ":" + port) + "/" + method;
+        String htu = htu(endpoint, method);
         for (int attempt = 0; ; attempt++) {
             var metadata = new Metadata();
             metadata.merge(headers);
@@ -172,6 +172,15 @@ final class GrpcTransport implements Client.Transport {
         String message = exception.getStatus().getDescription();
         if (message == null || message.isBlank()) message = exception.getMessage();
         return new Refusal(errorClass, code, message, null, status, exception);
+    }
+
+    /**
+     * The URL a call of {@code method}, {@code <service>/<method>}, names in its DPoP proof, the
+     * Planes' gRPC profile of RFC 9449: {@code https://<host>:<port>/<service>/<method>}.
+     */
+    static String htu(URI endpoint, String method) {
+        int port = effectivePort(endpoint, endpoint.getScheme().equalsIgnoreCase("grpcs"));
+        return "https://" + endpoint.getHost() + (port == 443 ? "" : ":" + port) + "/" + method;
     }
 
     private static int effectivePort(URI endpoint, boolean secure) {

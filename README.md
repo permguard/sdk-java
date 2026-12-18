@@ -198,6 +198,7 @@ try (var client = new Client("grpcs://dp-01.billing.acme.internal:7443", options
 Every call also has an overload that takes its own timeout.
 `getConfiguration` reads the data plane's discovery document.
 A server is trusted by its DNS name; a credential is sent only over `https://` and `grpcs://`, never in clear.
+An `http://` or `https://` endpoint may also name a path, where a gateway serves the data plane: `https://gateway.acme.example/billing` sends every call below `/billing`, and its DPoP proofs name that URL; a `grpc://` or `grpcs://` endpoint names none.
 With `expectIdentifier` the data plane's certificate must also name `resource` as its URI SAN, on every connection, HTTP and gRPC, so a decision provably comes from that data plane: any other server is refused in the handshake, class `conflict`, code `identity_mismatch`, before a token is asked or a request sent.
 The client connects to every Plane itself and reads no proxy, from the environment or the JDK's system properties: a connection is what its listener's profile, its attestation and its DPoP nonce belong to.
 
@@ -232,6 +233,7 @@ The token takes the profile of the listener, learnt from the TLS handshake:
 | Access key, token | `authorization: Bearer`                                      | refused `tls_client_certificate_required`                 |
 
 A DPoP proof carries the nonce its connection's replica gave: refused `use_dpop_nonce`, the call is signed again with the new nonce and sent once more on the same connection, and a second refusal is the answer.
+Its proofs follow Permguard's DPoP vectors: an EC P-256 or P-384 key signs `ES256` or `ES384`, an Ed25519 key `EdDSA`, an RSA key `PS256`.
 Over HTTP the client speaks HTTP/2, one connection to the data plane that every call shares; the JDK tells no client which connection a request took, so a connection it replaced costs one retry.
 A token is held only when it is the one asked: of the profile asked, bound to the key or the certificate shown, for the `resource`, from the issuer the Platform Plane publishes; any other is refused `unauthenticated` and never sent.
 A new certificate or SVID is a new token and a new connection; an attestation past its `notAfter` gets no new token, and the token held serves until it ends, as it does while the Authority Plane cannot give another.
@@ -252,14 +254,14 @@ boolean covered = selector.covers(Resource.parse(
 ```
 
 Below the tenant, a Control or Data Plane's resource sits in the resource profile `profile/native`, the only one: another profile, none where a zone follows, or `profile/*` is refused, never read as `native`.
-The SDK reads the shared vectors of Permguard's contracts, `identifiers.json` and `selectors.json`, in its tests.
+The SDK reads the shared vectors of Permguard's contracts, `identifiers.json`, `selectors.json` and `dpop.json`, in its tests.
 
 ## Compatibility
 
 This major version implements `permguard.api.pdp.native.v1`.
 Compatibility is tied to that versioned interface, not to a server minor version.
 
-The contract this release carries is the one of the Permguard [PERMGUARD_CONTRACT](PERMGUARD_CONTRACT) names, a release tag or, until the iteration's release, a commit: its `pdp.proto`, in `sdk/src/main/proto`, its shared vectors of identifiers and selectors, in `sdk/src/test/resources/vectors`, and its registry of stable codes, in `sdk/src/test/resources/contracts`.
+The contract this release carries is the one of the Permguard [PERMGUARD_CONTRACT](PERMGUARD_CONTRACT) names, a release tag or, until the iteration's release, a commit: its `pdp.proto`, in `sdk/src/main/proto`, its shared vectors of identifiers, selectors and DPoP proofs, in `sdk/src/test/resources/vectors`, and its registry of stable codes, in `sdk/src/test/resources/contracts`.
 CI fails when a copy differs from it, and runs the end-to-end tests against that Permguard's data plane over HTTP and gRPC, on TLS and mutual TLS, with a certificate and with an access key.
 An answer that does not read as the contract's, the data plane's, the Platform Plane's document or the Authority Plane's token answer, is refused `malformed_response`, class `unavailable`.
 It covers the decision interface: a request may ask for a signed response with `requestNonce`, and the answer carries the plane's `attestation()` and each decision's `context().evidence()`; the discovery document carries the version, lifecycle, limits and response signing.

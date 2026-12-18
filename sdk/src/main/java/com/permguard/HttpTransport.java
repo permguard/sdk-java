@@ -39,7 +39,7 @@ final class HttpTransport implements Client.Transport {
 
     HttpTransport(URI endpoint, Client.Options options, Session session) {
         validateEndpoint(endpoint, "HTTP");
-        this.base = URI.create(endpoint.getScheme() + "://" + endpoint.getRawAuthority());
+        this.base = base(endpoint);
         this.headers = options.headers;
         this.session = session;
         // A member the SDK does not know is ignored, as protobuf ignores an unknown field: the
@@ -86,7 +86,7 @@ final class HttpTransport implements Client.Transport {
      */
     private <T> T call(String method, String path, byte[] body, Duration timeout, Class<T> responseType,
             boolean authorized) {
-        URI url = base.resolve(path);
+        URI url = url(base, path);
         Session.Wire wire = base.getScheme().equalsIgnoreCase("https") ? session.wire() : null;
         HttpClient http = client(wire);
         String proofNonce = nonce();
@@ -192,14 +192,33 @@ final class HttpTransport implements Client.Transport {
         return "internal";
     }
 
+    /**
+     * Where an HTTP endpoint's calls go: its scheme, its host and port, and the path a gateway serves
+     * the data plane under, written without its trailing {@code /}.
+     */
+    static URI base(URI endpoint) {
+        String path = endpoint.getRawPath() == null ? "" : endpoint.getRawPath().replaceAll("/+$", "");
+        return URI.create(endpoint.getScheme() + "://" + endpoint.getRawAuthority() + path);
+    }
+
+    /** The URL of the operation at {@code path} below {@code base}: the one its DPoP proof's {@code htu} names. */
+    static URI url(URI base, String path) {
+        return URI.create(base + path);
+    }
+
+    /**
+     * An endpoint names no credentials, query or fragment; an HTTP endpoint may name a path, where a
+     * gateway serves the data plane, a gRPC endpoint none.
+     */
     static void validateEndpoint(URI endpoint, String transport) {
         String path = endpoint.getPath();
-        if ((path != null && !path.isEmpty() && !path.equals("/"))
+        boolean named = path != null && !path.isEmpty() && !path.equals("/");
+        if ((named && transport.equals("gRPC"))
                 || endpoint.getQuery() != null
                 || endpoint.getFragment() != null
                 || endpoint.getUserInfo() != null) {
-            throw new IllegalArgumentException(
-                    transport + " Permguard endpoint must not contain credentials, a path, query, or fragment");
+            throw new IllegalArgumentException(transport + " Permguard endpoint must not contain credentials, "
+                    + (transport.equals("gRPC") ? "a path, " : "") + "query, or fragment");
         }
     }
 }
