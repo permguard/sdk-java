@@ -198,6 +198,8 @@ try (var client = new Client("grpcs://dp-01.billing.acme.internal:7443", options
 Every call also has an overload that takes its own timeout.
 `getConfiguration` reads the data plane's discovery document.
 A server is trusted by its DNS name; a credential is sent only over `https://` and `grpcs://`, never in clear.
+`caFile` refuses, with `usage` before any connection, an authority whose name constraints state a URI subtree, permitted or excluded.
+TLS clients cannot verify a certificate under a URI subtree, so limit the CA with a DNS subtree instead, `nameConstraints=critical,permitted;DNS:<domain>`, as the server asks of an attestation CA.
 An `http://` or `https://` endpoint may also name a path, where a gateway serves the data plane: `https://gateway.acme.example/billing` sends every call below `/billing`, and its DPoP proofs name that URL; a `grpc://` or `grpcs://` endpoint names none.
 With `expectIdentifier` the data plane's certificate must also name `resource` as its URI SAN, on every connection, HTTP and gRPC, so a decision provably comes from that data plane: any other server is refused in the handshake, class `conflict`, code `identity_mismatch`, before a token is asked or a request sent.
 The client connects to every Plane itself and reads no proxy, from the environment or the JDK's system properties: a connection is what its listener's profile, its attestation and its DPoP nonce belong to.

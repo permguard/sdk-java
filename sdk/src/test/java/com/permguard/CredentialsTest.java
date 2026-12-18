@@ -16,6 +16,9 @@ import java.nio.file.attribute.PosixFilePermissions;
 import java.security.Signature;
 import java.util.List;
 import java.util.Map;
+import org.bouncycastle.asn1.x509.GeneralName;
+import org.bouncycastle.asn1.x509.GeneralSubtree;
+import org.bouncycastle.asn1.x509.NameConstraints;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -347,6 +350,36 @@ class CredentialsTest {
         assertThrows(IllegalArgumentException.class, () -> Client.Options.builder().header("Authorization", "Bearer x"));
         assertThrows(IllegalArgumentException.class, () -> Client.Options.builder().header("DPoP", "x"));
         assertEquals(Refusal.USAGE, assertThrows(Refusal.class, () -> Credentials.fromToken("two words")).code());
+    }
+
+    /**
+     * Attestation, 1. Create the CA (D-1141): a CA file holding an authority that constrains URI names,
+     * permitted or excluded, is refused before any connection, naming the file and the DNS form; a CA
+     * constrained to DNS names is trusted as any other, and a call goes through it.
+     */
+    @Test
+    void aCaFileThatConstrainsUriNamesIsRefused() throws Exception {
+        var uri = new GeneralSubtree[] {new GeneralSubtree(new GeneralName(GeneralName.uniformResourceIdentifier, "acme.com"))};
+        for (var constraints : List.of(new NameConstraints(uri, null), new NameConstraints(null, uri))) {
+            Path file = new Pki(constraints).caFile(Files.createTempDirectory(directory, "uri"));
+            var refusal = assertThrows(Refusal.class, () -> new Client("https://localhost:7443",
+                    Client.Options.builder().caFile(file).build()));
+            assertEquals(Refusal.USAGE, refusal.code());
+            for (String says : List.of(file.toString(), "constrains URI names", "DNS:<domain>")) {
+                assertTrue(refusal.getMessage().contains(says), refusal.getMessage());
+            }
+        }
+        var dns = new Pki(new NameConstraints(
+                new GeneralSubtree[] {new GeneralSubtree(new GeneralName(GeneralName.dNSName, "localhost"))}, null));
+        Path trusted = dns.caFile(Files.createTempDirectory(directory, "dns"));
+        String given = jwt("{\"typ\":\"at+jwt\"}", "{\"aud\":\"" + Fakes.RESOURCE + "\"}");
+        // The listener's certificate names `localhost`, inside the DNS subtree, and the data plane's
+        // identifier as its URI SAN, which a DNS subtree leaves alone: proved with expectIdentifier.
+        try (var plane = new Fakes.HttpPlane(dns, false, List.of(Fakes.RESOURCE));
+                var client = new Client(plane.endpoint, Client.Options.builder().resource(Fakes.RESOURCE)
+                        .expectIdentifier(true).credentials(Credentials.fromToken(given)).caFile(trusted).build())) {
+            assertTrue(client.evaluate(ASK).decision());
+        }
     }
 
     /** A client is refused before anything is sent when it cannot work: a credential in clear, no resource, no Platform Plane. */

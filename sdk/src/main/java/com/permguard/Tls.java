@@ -51,13 +51,18 @@ final class Tls {
         return trust((KeyStore) null);
     }
 
-    /** Trust in the certificates of a PEM file, and no other. */
+    /**
+     * Trust in the certificates of a PEM file, and no other. An authority that constrains URI names
+     * is refused, naming the DNS form to use: a TLS client refuses every certificate with a URI SAN
+     * under a URI subtree, so no Plane serving its attestation could be reached.
+     */
     static X509TrustManager trust(Path pem) {
         try {
             var store = KeyStore.getInstance(KeyStore.getDefaultType());
             store.load(null, null);
             int index = 0;
             for (X509Certificate certificate : Attestation.certificates(Files.readAllBytes(pem))) {
+                checkNoUriSubtree(pem, certificate);
                 store.setCertificateEntry("trusted-" + index++, certificate);
             }
             if (index == 0) throw Refusal.usage("the CA file " + pem + " holds no certificate");
@@ -65,6 +70,71 @@ final class Tls {
         } catch (IOException | GeneralSecurityException exception) {
             throw Refusal.usage("the CA file " + pem + " cannot be read: " + exception.getMessage());
         }
+    }
+
+    /** The OID of the name constraints extension. */
+    private static final String NAME_CONSTRAINTS = "2.5.29.30";
+
+    /**
+     * Refuses a certificate whose name constraints state a URI subtree, permitted or excluded
+     * ({@code req1-iam-community.md} Attestation, 1. Create the CA, as the server's own check): never
+     * stripped, never skipped.
+     */
+    static void checkNoUriSubtree(Path file, X509Certificate certificate) {
+        boolean constrainsUris;
+        try {
+            constrainsUris = constrainsUris(certificate.getExtensionValue(NAME_CONSTRAINTS));
+        } catch (IllegalArgumentException malformed) {
+            throw Refusal.usage("the CA file " + file + ": the name constraints of `"
+                    + certificate.getSubjectX500Principal().getName() + "` do not read");
+        }
+        if (constrainsUris) {
+            throw Refusal.usage("the CA file " + file + ": `" + certificate.getSubjectX500Principal().getName()
+                    + "` constrains URI names, which TLS clients cannot verify: every certificate with a URI SAN"
+                    + " under it is refused, so no Plane serving its attestation could be reached; limit the CA"
+                    + " with a DNS subtree, `nameConstraints=critical,permitted;DNS:<domain>`");
+        }
+    }
+
+    /**
+     * Whether the value of a name constraints extension, the DER OCTET STRING the JDK gives, holds a
+     * {@code uniformResourceIdentifier} subtree: NameConstraints ::= SEQUENCE { permittedSubtrees [0]
+     * GeneralSubtrees OPTIONAL, excludedSubtrees [1] GeneralSubtrees OPTIONAL }, each GeneralSubtree a
+     * SEQUENCE whose first element, its base, is a GeneralName, a URI being its context tag 6.
+     */
+    static boolean constrainsUris(byte[] extension) {
+        if (extension == null) return false;
+        int[] octets = element(extension, 0, extension.length, 0x04);
+        int[] constraints = element(extension, octets[1], octets[2], 0x30);
+        for (int at = constraints[1]; at < constraints[2]; ) {
+            int[] subtrees = element(extension, at, constraints[2], -1);
+            if (subtrees[0] != 0xa0 && subtrees[0] != 0xa1) throw new IllegalArgumentException("not a subtree list");
+            for (int next = subtrees[1]; next < subtrees[2]; ) {
+                int[] subtree = element(extension, next, subtrees[2], 0x30);
+                int[] base = element(extension, subtree[1], subtree[2], -1);
+                if ((base[0] & 0xdf) == 0x86) return true;
+                next = subtree[2];
+            }
+            at = subtrees[2];
+        }
+        return false;
+    }
+
+    /** The DER element at {@code at}, before {@code end}: its tag, where its content starts and ends. */
+    private static int[] element(byte[] der, int at, int end, int expected) {
+        if (at + 2 > end) throw new IllegalArgumentException("truncated");
+        int tag = der[at] & 0xff;
+        if ((tag & 0x1f) == 0x1f || (expected >= 0 && tag != expected)) throw new IllegalArgumentException("tag");
+        int length = der[at + 1] & 0xff;
+        int start = at + 2;
+        if (length >= 0x80) {
+            int count = length & 0x7f;
+            if (count == 0 || count > 3 || start + count > end) throw new IllegalArgumentException("length");
+            length = 0;
+            for (int index = 0; index < count; index++) length = (length << 8) | (der[start++] & 0xff);
+        }
+        if (length > end - start) throw new IllegalArgumentException("truncated");
+        return new int[] {tag, start, start + length};
     }
 
     private static X509TrustManager trust(KeyStore store) {

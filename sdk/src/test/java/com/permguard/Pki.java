@@ -24,6 +24,7 @@ import org.bouncycastle.asn1.x509.BasicConstraints;
 import org.bouncycastle.asn1.x509.Extension;
 import org.bouncycastle.asn1.x509.GeneralName;
 import org.bouncycastle.asn1.x509.GeneralNames;
+import org.bouncycastle.asn1.x509.NameConstraints;
 import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter;
 import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder;
 import org.bouncycastle.openssl.jcajce.JcaPEMWriter;
@@ -36,11 +37,17 @@ final class Pki {
     private long serial = 1;
 
     Pki() throws Exception {
+        this(null);
+    }
+
+    /** A test authority whose CA states {@code constraints}, its name constraints, when given. */
+    Pki(NameConstraints constraints) throws Exception {
         caKeys = keys("EC");
         var name = new X500Name("CN=test attestation CA");
         var builder = new JcaX509v3CertificateBuilder(name, BigInteger.ONE, new Date(System.currentTimeMillis() - 60_000),
                 new Date(System.currentTimeMillis() + 86_400_000L), name, caKeys.getPublic());
         builder.addExtension(Extension.basicConstraints, true, new BasicConstraints(0));
+        if (constraints != null) builder.addExtension(Extension.nameConstraints, true, constraints);
         ca = new JcaX509CertificateConverter().getCertificate(
                 builder.build(new JcaContentSignerBuilder("SHA256withECDSA").build(caKeys.getPrivate())));
     }
