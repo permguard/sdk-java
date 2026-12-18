@@ -35,6 +35,10 @@ jobs:
           distribution: 'temurin'
       - name: The Rust toolchain, when the pinned Permguard is a commit built from source
         run: rustup update stable
+      # The pinned commit's build generates its gRPC code with protoc, which the runner lacks.
+      - uses: arduino/setup-protoc@v3
+        with:
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
       - name: The pinned Permguard, its binaries and configuration
         run: bash scripts/e2e-server.sh prepare "$RUNNER_TEMP/permguard"
       - name: The server, serving
