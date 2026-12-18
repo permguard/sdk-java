@@ -116,7 +116,8 @@ public final class Pdp {
             List<Evaluation> evaluations,
             EvaluationOptions options,
             String requestId,
-            String requestNonce) {
+            String requestNonce,
+            String tenant) {
         public EvaluateRequest {
             Objects.requireNonNull(zone, "zone");
             Objects.requireNonNull(ledger, "ledger");
@@ -140,7 +141,7 @@ public final class Pdp {
                 EvaluationOptions options,
                 String requestId) {
             this(zone, ledger, profile, subject, resource, action, context, principal, partitionInputs,
-                    evaluations, options, requestId, null);
+                    evaluations, options, requestId, null, null);
         }
 
         public static Builder builder(String zone, String ledger) {
@@ -161,6 +162,7 @@ public final class Pdp {
             private EvaluationOptions options;
             private String requestId;
             private String requestNonce;
+            private String tenant;
 
             private Builder(String zone, String ledger) {
                 this.zone = Objects.requireNonNull(zone, "zone");
@@ -182,6 +184,12 @@ public final class Pdp {
             public Builder requestId(String value) { requestId = value; return this; }
             /** Asks for a signed response: base64url without padding, 16 to 64 bytes. */
             public Builder requestNonce(String value) { requestNonce = value; return this; }
+            /**
+             * The tenant the zone belongs to: {@code administration}, {@code application} or a UUID in
+             * lower case; {@code application} when left out. The zone is looked for among that
+             * tenant's alone.
+             */
+            public Builder tenant(String value) { tenant = value; return this; }
 
             public EvaluateRequest build() {
                 return new EvaluateRequest(
@@ -197,7 +205,8 @@ public final class Pdp {
                         evaluations,
                         options,
                         requestId,
-                        requestNonce);
+                        requestNonce,
+                        tenant);
             }
         }
     }

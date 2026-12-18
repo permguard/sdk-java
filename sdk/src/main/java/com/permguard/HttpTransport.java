@@ -10,7 +10,6 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.PropertyNamingStrategies;
 import java.io.IOException;
 import java.io.InputStream;
-import java.net.ConnectException;
 import java.net.URI;
 import java.net.http.HttpTimeoutException;
 import java.net.http.HttpClient;
@@ -26,14 +25,23 @@ final class HttpTransport implements Client.Transport {
     private static final int MAX_RESPONSE_BYTES = 16 << 20;
 
     private final URI base;
-    private final HttpClient client;
     private final Map<String, String> headers;
     private final ObjectMapper json;
+    private final Session session;
+    private HttpClient client;
+    private Session.Wire clientWire;
+    /**
+     * The last {@code DPoP-Nonce} of the client's connection, signed into the next proof. The
+     * client speaks HTTP/2, one connection to the data plane that every call and its retry share,
+     * so the nonce is the connection's as far as the JDK lets a client tell (D-WP27-3).
+     */
+    private String nonce;
 
-    HttpTransport(URI endpoint, Client.Options options) {
+    HttpTransport(URI endpoint, Client.Options options, Session session) {
         validateEndpoint(endpoint, "HTTP");
-        this.base = URI.create(endpoint.getScheme() + "://" + endpoint.getRawAuthority());
+        this.base = base(endpoint);
         this.headers = options.headers;
+        this.session = session;
         // A member the SDK does not know is ignored, as protobuf ignores an unknown field: the
         // data plane adds to its answers (BUG-0273). An absent property is left out of a
         // request, but a null inside the context is sent as gRPC sends it (BUG-0308).
@@ -42,17 +50,6 @@ final class HttpTransport implements Client.Transport {
                 .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false)
                 .setDefaultPropertyInclusion(JsonInclude.Value.construct(
                         JsonInclude.Include.NON_NULL, JsonInclude.Include.ALWAYS));
-        if (options.httpClient != null && options.httpSslContext != null) {
-            throw new IllegalArgumentException(
-                    "httpSslContext cannot be combined with a supplied HttpClient");
-        }
-        if (options.httpClient != null) {
-            this.client = options.httpClient;
-        } else {
-            var builder = HttpClient.newBuilder();
-            if (options.httpSslContext != null) builder.sslContext(options.httpSslContext);
-            this.client = builder.build();
-        }
     }
 
     @Override
@@ -65,7 +62,8 @@ final class HttpTransport implements Client.Transport {
                     many ? EVALUATIONS_PATH : EVALUATION_PATH,
                     body,
                     timeout,
-                    Pdp.EvaluateResponse.class);
+                    Pdp.EvaluateResponse.class,
+                    true);
         } catch (IOException exception) {
             throw new IllegalStateException("encode Permguard evaluation request", exception);
         }
@@ -73,7 +71,8 @@ final class HttpTransport implements Client.Transport {
 
     @Override
     public Pdp.Configuration getConfiguration(Duration timeout) {
-        return call("GET", CONFIGURATION_PATH, null, timeout, Pdp.Configuration.class);
+        // Discovery asks no credential.
+        return call("GET", CONFIGURATION_PATH, null, timeout, Pdp.Configuration.class, false);
     }
 
     @Override
@@ -81,37 +80,61 @@ final class HttpTransport implements Client.Transport {
         // java.net.http.HttpClient owns no closeable resource before Java 21.
     }
 
-    private <T> T call(
-            String method, String path, byte[] body, Duration timeout, Class<T> responseType) {
-        var builder = HttpRequest.newBuilder(base.resolve(path))
-                .timeout(timeout)
-                .header("Accept", "application/json");
-        headers.forEach(builder::header);
-        if (body == null) {
-            builder.method(method, HttpRequest.BodyPublishers.noBody());
-        } else {
-            builder.header("Content-Type", "application/json")
-                    .method(method, HttpRequest.BodyPublishers.ofByteArray(body));
-        }
-
+    /**
+     * One call, with the credential's token when {@code authorized}. A {@code use_dpop_nonce}
+     * refusal is signed again with the listener's new nonce, once: a second refusal is the answer.
+     */
+    private <T> T call(String method, String path, byte[] body, Duration timeout, Class<T> responseType,
+            boolean authorized) {
+        URI url = url(base, path);
+        Session.Wire wire = base.getScheme().equalsIgnoreCase("https") ? session.wire() : null;
+        HttpClient http = client(wire);
+        String proofNonce = nonce();
         try {
-            var response = client.send(builder.build(), HttpResponse.BodyHandlers.ofInputStream());
-            byte[] payload;
-            try (InputStream stream = response.body()) {
-                payload = stream.readNBytes(MAX_RESPONSE_BYTES + 1);
-            }
-            if (payload.length > MAX_RESPONSE_BYTES) {
-                throw new IllegalStateException(
-                        "Permguard HTTP response exceeds " + MAX_RESPONSE_BYTES + " bytes");
-            }
-            if (response.statusCode() < 200 || response.statusCode() >= 300) {
-                throw refusal(response.statusCode(), payload);
-            }
-            try {
-                return json.readValue(payload, responseType);
-            } catch (IOException exception) {
-                // Not a transport failure: the answer did not decode (BUG-0273).
-                throw new IllegalStateException("decode Permguard HTTP response", exception);
+            for (int attempt = 0; ; attempt++) {
+                var builder = HttpRequest.newBuilder(url)
+                        .timeout(timeout)
+                        .header("Accept", "application/json");
+                headers.forEach(builder::header);
+                if (authorized && session != null) {
+                    session.headers(wire, method, url.toString(), proofNonce).forEach(builder::header);
+                }
+                if (body == null) {
+                    builder.method(method, HttpRequest.BodyPublishers.noBody());
+                } else {
+                    builder.header("Content-Type", "application/json")
+                            .method(method, HttpRequest.BodyPublishers.ofByteArray(body));
+                }
+                var response = http.send(builder.build(), HttpResponse.BodyHandlers.ofInputStream());
+                byte[] payload;
+                try (InputStream stream = response.body()) {
+                    payload = stream.readNBytes(MAX_RESPONSE_BYTES + 1);
+                }
+                if (payload.length > MAX_RESPONSE_BYTES) {
+                    throw Refusal.malformed("the data plane's answer exceeds " + MAX_RESPONSE_BYTES + " bytes", null);
+                }
+                String given = response.headers().firstValue("DPoP-Nonce").orElse(null);
+                if (given != null) nonce(given);
+                if (response.statusCode() >= 200 && response.statusCode() < 300) {
+                    try {
+                        return json.readValue(payload, responseType);
+                    } catch (IOException exception) {
+                        // Not a transport failure: the answer did not decode (BUG-0273).
+                        throw Refusal.malformed("the data plane's answer does not read: " + exception.getMessage(),
+                                exception);
+                    }
+                }
+                Refusal refusal = refusal(response.statusCode(), payload);
+                boolean useNonce = response.statusCode() == 401 && given != null
+                        && (Refusal.USE_DPOP_NONCE.equals(refusal.code())
+                                || response.headers().allValues("WWW-Authenticate").stream()
+                                        .anyMatch(value -> value.contains("use_dpop_nonce")));
+                if (useNonce && attempt == 0 && authorized && session != null) {
+                    proofNonce = given;
+                    continue;
+                }
+                if (response.statusCode() == 401 && session != null) session.forget();
+                throw refusal;
             }
         } catch (InterruptedException exception) {
             // The caller's own interruption is not a refusal (BUG-0284).
@@ -119,12 +142,26 @@ final class HttpTransport implements Client.Transport {
             throw new IllegalStateException("call Permguard HTTP endpoint: interrupted", exception);
         } catch (HttpTimeoutException exception) {
             throw Refusal.timeout(exception);
-        } catch (ConnectException exception) {
-            throw Refusal.unreachable(exception);
         } catch (IOException exception) {
-            throw new IllegalStateException("call Permguard HTTP endpoint", exception);
+            // An answer the data plane never gave: a refused, reset or closed connection, a name
+            // that does not resolve, a TLS handshake that fails, as gRPC reports them (BUG-0284).
+            throw Refusal.connectFailed(exception);
         }
     }
+
+    /** The HTTP client of {@code wire}'s TLS: a new certificate or SVID is a new client, so a new connection. */
+    private synchronized HttpClient client(Session.Wire wire) {
+        if (client == null || wire != clientWire) {
+            client = Tls.http(wire == null ? null : wire.context());
+            clientWire = wire;
+            nonce = null;
+        }
+        return client;
+    }
+
+    private synchronized String nonce() { return nonce; }
+
+    private synchronized void nonce(String value) { nonce = value; }
 
     private Refusal refusal(int status, byte[] payload) {
         Map<String, Object> error;
@@ -155,14 +192,33 @@ final class HttpTransport implements Client.Transport {
         return "internal";
     }
 
+    /**
+     * Where an HTTP endpoint's calls go: its scheme, its host and port, and the path a gateway serves
+     * the data plane under, written without its trailing {@code /}.
+     */
+    static URI base(URI endpoint) {
+        String path = endpoint.getRawPath() == null ? "" : endpoint.getRawPath().replaceAll("/+$", "");
+        return URI.create(endpoint.getScheme() + "://" + endpoint.getRawAuthority() + path);
+    }
+
+    /** The URL of the operation at {@code path} below {@code base}: the one its DPoP proof's {@code htu} names. */
+    static URI url(URI base, String path) {
+        return URI.create(base + path);
+    }
+
+    /**
+     * An endpoint names no credentials, query or fragment; an HTTP endpoint may name a path, where a
+     * gateway serves the data plane, a gRPC endpoint none.
+     */
     static void validateEndpoint(URI endpoint, String transport) {
         String path = endpoint.getPath();
-        if ((path != null && !path.isEmpty() && !path.equals("/"))
+        boolean named = path != null && !path.isEmpty() && !path.equals("/");
+        if ((named && transport.equals("gRPC"))
                 || endpoint.getQuery() != null
                 || endpoint.getFragment() != null
                 || endpoint.getUserInfo() != null) {
-            throw new IllegalArgumentException(
-                    transport + " Permguard endpoint must not contain credentials, a path, query, or fragment");
+            throw new IllegalArgumentException(transport + " Permguard endpoint must not contain credentials, "
+                    + (transport.equals("gRPC") ? "a path, " : "") + "query, or fragment");
         }
     }
 }

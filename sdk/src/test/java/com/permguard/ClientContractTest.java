@@ -16,10 +16,12 @@ import io.grpc.ServerBuilder;
 import io.grpc.stub.StreamObserver;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
+import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.HashMap;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import org.junit.jupiter.api.Test;
 
 class ClientContractTest {
@@ -69,9 +71,11 @@ class ClientContractTest {
         }
         var garbage = answering("not json", seen);
         try (var client = new Client("http://127.0.0.1:" + garbage.getAddress().getPort())) {
-            var failure = assertThrows(IllegalStateException.class,
+            // An answer that does not read is malformed_response, class unavailable, in every SDK.
+            var failure = assertThrows(Refusal.class,
                     () -> client.evaluate(Pdp.EvaluateRequest.builder("acme", "main").build()));
-            assertEquals("decode Permguard HTTP response", failure.getMessage());
+            assertEquals(Refusal.UNAVAILABLE, failure.errorClass());
+            assertEquals(Refusal.MALFORMED_RESPONSE, failure.code());
         } finally {
             garbage.stop(0);
         }
@@ -146,12 +150,73 @@ class ClientContractTest {
                     var refusal = assertThrows(Refusal.class,
                             () -> client.evaluate(Pdp.EvaluateRequest.builder("acme", "main").build()));
                     assertEquals(Refusal.UNAVAILABLE, refusal.errorClass(), endpoint);
-                    assertEquals(Refusal.UNREACHABLE, refusal.code(), endpoint);
+                    assertEquals(Refusal.CONNECT_FAILED, refusal.code(), endpoint);
                 }
             }
         } finally {
             http.stop(0);
             grpc.shutdownNow();
+        }
+    }
+
+    /** A loopback listener that hands every connection it accepts to {@code serve}, until closed. */
+    private static ServerSocket misbehaving(Consumer<Socket> serve) throws Exception {
+        var listener = new ServerSocket(0, 50, java.net.InetAddress.getLoopbackAddress());
+        var acceptor = new Thread(() -> {
+            while (!listener.isClosed()) {
+                try {
+                    var socket = listener.accept();
+                    var handler = new Thread(() -> serve.accept(socket));
+                    handler.setDaemon(true);
+                    handler.start();
+                } catch (java.io.IOException closed) {
+                    return;
+                }
+            }
+        });
+        acceptor.setDaemon(true);
+        acceptor.start();
+        return listener;
+    }
+
+    /**
+     * BUG-0284: a peer that accepts the connection and closes it, and a TLS call to a port that
+     * speaks plaintext, never answer the call: the same refusal as a data plane that cannot be
+     * reached, on both transports.
+     */
+    @Test
+    void aPeerThatClosesOrSpeaksNoTlsIsTheSameRefusalOnBothTransports() throws Exception {
+        try (var closing = misbehaving(socket -> {
+                    try {
+                        socket.close();
+                    } catch (java.io.IOException ignored) {
+                        // Closed either way.
+                    }
+                });
+                var plaintext = misbehaving(socket -> {
+                    try (socket) {
+                        socket.setSoTimeout(5_000);
+                        socket.getInputStream().read(new byte[4096]);
+                        socket.getOutputStream().write(
+                                "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                                        .getBytes(StandardCharsets.US_ASCII));
+                    } catch (java.io.IOException ignored) {
+                        // The client may hang up first.
+                    }
+                })) {
+            var options = Client.Options.builder().timeout(Duration.ofSeconds(5)).build();
+            for (String endpoint : new String[] {
+                    "http://127.0.0.1:" + closing.getLocalPort(),
+                    "grpc://127.0.0.1:" + closing.getLocalPort(),
+                    "https://127.0.0.1:" + plaintext.getLocalPort(),
+                    "grpcs://127.0.0.1:" + plaintext.getLocalPort()}) {
+                try (var client = new Client(endpoint, options)) {
+                    var refusal = assertThrows(Refusal.class,
+                            () -> client.evaluate(Pdp.EvaluateRequest.builder("acme", "main").build()), endpoint);
+                    assertEquals(Refusal.UNAVAILABLE, refusal.errorClass(), endpoint);
+                    assertEquals(Refusal.CONNECT_FAILED, refusal.code(), endpoint);
+                }
+            }
         }
     }
 }

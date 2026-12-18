@@ -6,6 +6,7 @@ package com.permguard;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.permguard.internal.grpc.v1.GetConfigurationRequest;
 import com.permguard.internal.grpc.v1.PolicyDecisionPointGrpc;
+import io.grpc.ChannelCredentials;
 import io.grpc.Grpc;
 import io.grpc.InsecureChannelCredentials;
 import io.grpc.ManagedChannel;
@@ -18,65 +19,129 @@ import java.net.URI;
 import java.time.Duration;
 import java.util.Locale;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Function;
 
 final class GrpcTransport implements Client.Transport {
     private static final Metadata.Key<String> ERROR_CLASS =
             Metadata.Key.of("permguard-error-class", Metadata.ASCII_STRING_MARSHALLER);
     private static final Metadata.Key<String> ERROR_CODE =
             Metadata.Key.of("permguard-error-code", Metadata.ASCII_STRING_MARSHALLER);
+    private static final Metadata.Key<String> DPOP_NONCE =
+            Metadata.Key.of("dpop-nonce", Metadata.ASCII_STRING_MARSHALLER);
 
-    private final ManagedChannel channel;
-    private final PolicyDecisionPointGrpc.PolicyDecisionPointBlockingStub stub;
+    private final URI endpoint;
+    private final boolean secure;
+    private final int port;
+    private final Metadata headers;
+    private final Session session;
     private final PdpMapper mapper;
+    private ManagedChannel channel;
+    private Session.Wire channelWire;
+    /** The channel's last {@code dpop-nonce}: a channel stays on one replica, so it pays the nonce once. */
+    private String nonce;
 
-    GrpcTransport(URI endpoint, Client.Options options) {
+    GrpcTransport(URI endpoint, Client.Options options, Session session) {
         HttpTransport.validateEndpoint(endpoint, "gRPC");
-        boolean secure = endpoint.getScheme().equalsIgnoreCase("grpcs");
-        if (!secure && options.grpcCredentials != null) {
-            throw new IllegalArgumentException("gRPC credentials require a grpcs:// endpoint");
-        }
-        var credentials = options.grpcCredentials != null
-                ? options.grpcCredentials
-                : secure ? TlsChannelCredentials.create() : InsecureChannelCredentials.create();
-        this.channel = Grpc.newChannelBuilderForAddress(
-                        endpoint.getHost(), effectivePort(endpoint, secure), credentials)
-                .build();
-        var metadata = new Metadata();
-        options.headers.forEach((name, value) -> metadata.put(
+        this.endpoint = endpoint;
+        this.secure = endpoint.getScheme().equalsIgnoreCase("grpcs");
+        this.port = effectivePort(endpoint, secure);
+        this.session = session;
+        this.headers = new Metadata();
+        options.headers.forEach((name, value) -> headers.put(
                 Metadata.Key.of(name.toLowerCase(Locale.ROOT), Metadata.ASCII_STRING_MARSHALLER), value));
-        this.stub = PolicyDecisionPointGrpc.newBlockingStub(channel)
-                .withInterceptors(MetadataUtils.newAttachHeadersInterceptor(metadata));
         this.mapper = new PdpMapper(new ObjectMapper());
     }
 
     @Override
     public Pdp.EvaluateResponse evaluate(
             Pdp.EvaluateRequest request, boolean many, Duration timeout) {
-        try {
-            var timed = stub.withDeadlineAfter(timeout.toMillis(), TimeUnit.MILLISECONDS);
-            var response = many
-                    ? timed.evaluateMany(mapper.request(request))
-                    : timed.evaluate(mapper.request(request));
-            return mapper.response(response);
-        } catch (StatusRuntimeException exception) {
-            throw refusal(exception);
-        }
+        var wire = mapper.request(request);
+        var method = many ? PolicyDecisionPointGrpc.getEvaluateManyMethod() : PolicyDecisionPointGrpc.getEvaluateMethod();
+        return mapper.response(call(method.getFullMethodName(), timeout, true,
+                stub -> many ? stub.evaluateMany(wire) : stub.evaluate(wire)));
     }
 
     @Override
     public Pdp.Configuration getConfiguration(Duration timeout) {
-        try {
-            var response = stub.withDeadlineAfter(timeout.toMillis(), TimeUnit.MILLISECONDS)
-                    .getConfiguration(GetConfigurationRequest.getDefaultInstance());
-            return mapper.configuration(response);
-        } catch (StatusRuntimeException exception) {
-            throw refusal(exception);
+        // Discovery asks no credential.
+        return mapper.configuration(call(PolicyDecisionPointGrpc.getGetConfigurationMethod().getFullMethodName(),
+                timeout, false, stub -> stub.getConfiguration(GetConfigurationRequest.getDefaultInstance())));
+    }
+
+    /**
+     * One call, with the credential's token when {@code authorized}. A {@code use_dpop_nonce}
+     * refusal is signed again with the replica's new nonce, once: a second refusal is the answer.
+     */
+    private <T> T call(String method, Duration timeout, boolean authorized,
+            Function<PolicyDecisionPointGrpc.PolicyDecisionPointBlockingStub, T> rpc) {
+        Session.Wire wire = secure ? session.wire() : null;
+        ManagedChannel current = channel(wire);
+        String proofNonce = nonce();
+        String htu = htu(endpoint, method);
+        for (int attempt = 0; ; attempt++) {
+            var metadata = new Metadata();
+            metadata.merge(headers);
+            if (authorized && session != null) {
+                session.headers(wire, "POST", htu, proofNonce).forEach((name, value) ->
+                        metadata.put(Metadata.Key.of(name, Metadata.ASCII_STRING_MARSHALLER), value));
+            }
+            var answered = new AtomicReference<Metadata>();
+            var trailers = new AtomicReference<Metadata>();
+            var stub = PolicyDecisionPointGrpc.newBlockingStub(current)
+                    .withInterceptors(MetadataUtils.newAttachHeadersInterceptor(metadata),
+                            MetadataUtils.newCaptureMetadataInterceptor(answered, trailers))
+                    .withDeadlineAfter(timeout.toMillis(), TimeUnit.MILLISECONDS);
+            try {
+                T response = rpc.apply(stub);
+                keepNonce(answered.get());
+                return response;
+            } catch (StatusRuntimeException exception) {
+                Metadata refused = exception.getTrailers();
+                keepNonce(answered.get());
+                keepNonce(refused);
+                String given = refused == null ? null : refused.get(DPOP_NONCE);
+                boolean useNonce = refused != null && Refusal.USE_DPOP_NONCE.equals(refused.get(ERROR_CODE))
+                        && given != null;
+                if (useNonce && attempt == 0 && authorized && session != null) {
+                    proofNonce = given;
+                    continue;
+                }
+                if (exception.getStatus().getCode() == Status.Code.UNAUTHENTICATED && session != null) {
+                    session.forget();
+                }
+                throw refusal(exception);
+            }
         }
     }
 
+    /** The channel of {@code wire}'s TLS: a new certificate or SVID is a new channel, so a new connection. */
+    private synchronized ManagedChannel channel(Session.Wire wire) {
+        if (channel == null || wire != channelWire) {
+            if (channel != null) channel.shutdown();
+            ChannelCredentials credentials = wire == null
+                    ? InsecureChannelCredentials.create()
+                    : TlsChannelCredentials.newBuilder().keyManager(wire.keys()).trustManager(wire.trust()).build();
+            // The channel connects to the data plane itself: no proxy of the environment.
+            channel = Grpc.newChannelBuilderForAddress(endpoint.getHost(), port, credentials)
+                    .proxyDetector(address -> null)
+                    .build();
+            channelWire = wire;
+            nonce = null;
+        }
+        return channel;
+    }
+
+    private synchronized String nonce() { return nonce; }
+
+    private synchronized void keepNonce(Metadata metadata) {
+        String given = metadata == null ? null : metadata.get(DPOP_NONCE);
+        if (given != null) nonce = given;
+    }
+
     @Override
-    public void close() {
-        channel.shutdownNow();
+    public synchronized void close() {
+        if (channel != null) channel.shutdownNow();
     }
 
     private RuntimeException refusal(StatusRuntimeException exception) {
@@ -93,7 +158,7 @@ final class GrpcTransport implements Client.Transport {
                     return Refusal.timeout(exception);
                 }
                 case UNAVAILABLE -> {
-                    return Refusal.unreachable(exception);
+                    return Refusal.connectFailed(exception);
                 }
                 case CANCELLED -> {
                     return new IllegalStateException("call Permguard gRPC endpoint: cancelled", exception);
@@ -107,6 +172,15 @@ final class GrpcTransport implements Client.Transport {
         String message = exception.getStatus().getDescription();
         if (message == null || message.isBlank()) message = exception.getMessage();
         return new Refusal(errorClass, code, message, null, status, exception);
+    }
+
+    /**
+     * The URL a call of {@code method}, {@code <service>/<method>}, names in its DPoP proof, the
+     * Planes' gRPC profile of RFC 9449: {@code https://<host>:<port>/<service>/<method>}.
+     */
+    static String htu(URI endpoint, String method) {
+        int port = effectivePort(endpoint, endpoint.getScheme().equalsIgnoreCase("grpcs"));
+        return "https://" + endpoint.getHost() + (port == 443 ? "" : ":" + port) + "/" + method;
     }
 
     private static int effectivePort(URI endpoint, boolean secure) {

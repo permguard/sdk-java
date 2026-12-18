@@ -18,6 +18,7 @@ import com.permguard.internal.grpc.v1.ResponseSigning;
 import com.sun.net.httpserver.HttpServer;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
@@ -79,6 +80,37 @@ class EvidenceTest {
             assertEquals(ATTESTATION, fromHttp.attestation());
             client.evaluate(Pdp.EvaluateRequest.builder("z", "l").build());
             assertTrue(!seen.get().contains("request_nonce"), seen.get());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    /**
+     * BUG-0355: an empty nonce, profile or evaluation request id is sent as it is on both
+     * transports, so the plane refuses it over gRPC as over HTTP rather than take it for none and
+     * answer unsigned.
+     */
+    @Test
+    void anEmptyNonceProfileAndRequestIdAreSentOnBothTransports() throws Exception {
+        var request = Pdp.EvaluateRequest.builder("z", "l")
+                .profile("")
+                .requestNonce("")
+                .evaluations(List.of(Pdp.Evaluation.builder().requestId("").build()))
+                .build();
+        var wire = new PdpMapper(new ObjectMapper()).request(request);
+        assertTrue(wire.hasRequestNonce() && wire.getRequestNonce().isEmpty(), "gRPC nonce");
+        assertTrue(wire.hasProfile() && wire.getProfile().isEmpty(), "gRPC profile");
+        assertTrue(wire.getEvaluations(0).hasRequestId(), "gRPC evaluation request id");
+        var none = new PdpMapper(new ObjectMapper()).request(Pdp.EvaluateRequest.builder("z", "l").build());
+        assertTrue(!none.hasRequestNonce() && !none.hasProfile(), "gRPC: absent stays absent");
+
+        var seen = new AtomicReference<String>();
+        var server = answering("{\"decision\":true}", seen);
+        try (var client = new Client("http://127.0.0.1:" + server.getAddress().getPort())) {
+            client.evaluateMany(request);
+            assertTrue(seen.get().contains("\"request_nonce\":\"\""), seen.get());
+            assertTrue(seen.get().contains("\"profile\":\"\""), seen.get());
+            assertTrue(seen.get().contains("\"request_id\":\"\""), seen.get());
         } finally {
             server.stop(0);
         }
