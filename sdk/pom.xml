@@ -196,7 +196,10 @@ SPDX-License-Identifier: Apache-2.0
                         <configuration>
                             <publishingServerId>central</publishingServerId>
                             <autoPublish>true</autoPublish>
-                            <waitUntil>published</waitUntil>
+                            <!-- Validated, not published: Central publishes a validated deployment on its own, and its
+                                 publishing has outlasted the wait (v0.4.0), failing a release that went out. -->
+                            <waitUntil>validated</waitUntil>
+                            <waitMaxTime>3600</waitMaxTime>
                         </configuration>
                     </plugin>
                     <plugin>

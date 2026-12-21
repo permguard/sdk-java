@@ -47,7 +47,15 @@ jobs:
       - name: Verify package
         working-directory: sdk
         run: mvn --batch-mode verify
+      - name: Whether Maven Central already has this version
+        id: central
+        run: |
+          version="${GITHUB_REF#refs/tags/v}"
+          status=$(curl -s -o /dev/null -w '%{http_code}' "https://repo1.maven.org/maven2/com/permguard/pep/permguard/$version/permguard-$version.pom")
+          echo "present=$([ "$status" = 200 ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
       - name: Publish package
+        # A tag run again once its version is out publishes nothing: Central refuses a version twice.
+        if: steps.central.outputs.present != 'true'
         working-directory: sdk
         run: mvn -P release --batch-mode deploy -DskipTests
         env:
