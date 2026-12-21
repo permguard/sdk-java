@@ -38,7 +38,9 @@ public final class Identifier {
             "data-plane", Naming.ALWAYS,
             "host", Naming.ALWAYS,
             "application", Naming.ALWAYS,
-            "tenant-plane", Naming.NEVER);
+            "tenant-plane", Naming.NEVER,
+            // An unfederated Host: named by its host_id, as a Host is, and admitted nowhere a Host is.
+            "infrastructure-host", Naming.ALWAYS);
 
     private final String text;
     private final String org;
@@ -138,7 +140,7 @@ public final class Identifier {
         }
         check(text, tail.length == 1 && naming != Naming.NEVER && isName(tail[0]),
                 naming == Naming.NEVER ? "a " + kind + " takes no name" : "a name is one segment of [a-z0-9-], never `tenants`");
-        if (kind.equals("host")) check(text, UUID.matcher(tail[0]).matches(), "a host's name is its host_id, a UUID");
+        if (kind.equals("host") || kind.equals("infrastructure-host")) check(text, UUID.matcher(tail[0]).matches(), "a host's name is its host_id, a UUID");
         return new Identifier(org, partition, region, kind, null, null, tail[0]);
     }
 
