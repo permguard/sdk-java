@@ -1,0 +1,736 @@
+// Copyright (c) 2022 Nitro Agility S.r.l.
+// SPDX-License-Identifier: Apache-2.0
+
+package com.permguard;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
+import java.security.Signature;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
+import org.bouncycastle.asn1.x509.GeneralName;
+import org.bouncycastle.asn1.x509.GeneralSubtree;
+import org.bouncycastle.asn1.x509.NameConstraints;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+/**
+ * The credential of a client, end to end against stand-ins that check what the Planes check: the
+ * token asked of the credential for the resource given, bound as the listener's profile asks, at the
+ * Authority Plane the Platform Plane names for the built-ins, renewed, rotated, and refused when it is
+ * not the one asked; each built-in credential, and an extension implementing the abstraction.
+ */
+class CredentialTest {
+    private static final String ORDERS = "permguard://acme.com/global/eu-west-1/application/orders";
+    private static final Pdp.EvaluateRequest ASK = Pdp.EvaluateRequest.builder("acme", "main").build();
+
+    @TempDir
+    Path directory;
+    private Pki pki;
+    private Path ca;
+
+    @BeforeEach
+    void authority() throws Exception {
+        pki = new Pki();
+        ca = pki.caFile(directory);
+    }
+
+    private Client.Options.Builder options(Fakes.Authority authority, Credential credential) {
+        return Client.Options.builder()
+                .resource(Fakes.RESOURCE)
+                .credential(credential)
+                .platformEndpoint(authority.url)
+                .caFile(ca);
+    }
+
+    private Credential certificate(String name, long seconds) throws Exception {
+        Path[] files = pki.credential(directory, name, ORDERS, "EC", seconds);
+        return Credential.fromFiles(files[0], files[1]);
+    }
+
+    /** A file holding {@code jwt}, readable by its owner alone. */
+    private Path jwtFile(String jwt) throws Exception {
+        Path file = directory.resolve("billing.jwt");
+        Files.deleteIfExists(file);
+        Files.createFile(file, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")));
+        Files.writeString(file, jwt + "\n");
+        return file;
+    }
+
+    /** A JWT of an issuer, its signature a placeholder: the Authority Plane checks it, never the client. */
+    private static String issuerJwt(String jti) {
+        return jwt("{\"alg\":\"ES256\",\"kid\":\"k1\"}", "{\"iss\":\"https://issuer.example\",\"sub\":\"pipeline/billing\","
+                + "\"aud\":\"permguard\",\"jti\":\"" + jti + "\"}");
+    }
+
+    /** An access token for the resource, bound by {@code cnf} as given, expiring {@code seconds} from now. */
+    private static String accessToken(String cnf, long seconds) {
+        return jwt("{\"typ\":\"at+jwt\"}", "{\"aud\":\"" + Fakes.RESOURCE + "\",\"exp\":"
+                + (System.currentTimeMillis() / 1000 + seconds) + ",\"cnf\":" + cnf + "}");
+    }
+
+    /** Token profiles: a certificate toward a TLS listener is a DPoP token, signed with a proof per call, nonce retried once. */
+    @Test
+    void aCertificateTowardTlsIsADpopTokenWithAProofOfItsKey() throws Exception {
+        try (var authority = new Fakes.Authority(pki); var plane = new Fakes.HttpPlane(pki, false, List.of());
+                var client = new Client(plane.endpoint, options(authority, certificate("orders", 3600)).build())) {
+            assertTrue(client.evaluate(ASK).decision());
+            assertTrue(client.evaluate(ASK).decision());
+            assertEquals(1, authority.asks.size(), "one token, held");
+            var ask = authority.asks.get(0);
+            assertEquals(Fakes.RESOURCE, ask.get("resource"));
+            assertEquals(ORDERS, ask.get("client_id"));
+            assertEquals("true", ask.get("dpop"));
+            assertEquals("true", ask.get("certificate"), "the certificate goes to /token");
+            assertEquals(1, authority.nonceRefusals.get(), "the token endpoint's nonce, signed once more");
+            // The plane refused the first proof, without a nonce, then admitted it and the next call's.
+            var seen = plane.checker.seen;
+            assertEquals(3, seen.size());
+            assertNull(seen.get(0).nonce());
+            assertEquals("plane-nonce-1", seen.get(1).nonce());
+            assertEquals("plane-nonce-1", seen.get(2).nonce());
+            for (var call : seen) {
+                assertEquals("DPoP", call.scheme());
+                assertNull(call.peerX5t(), "no certificate where the listener asks none");
+                assertEquals(Fakes.RESOURCE, call.claims().path("aud").asText());
+            }
+        }
+    }
+
+    /** Token profiles: a certificate toward an mTLS listener is a bearer bound to that certificate, shown on the connection. */
+    @Test
+    void aCertificateTowardMutualTlsIsBoundToTheCertificateOnTheConnection() throws Exception {
+        try (var authority = new Fakes.Authority(pki); var http = new Fakes.HttpPlane(pki, true, List.of());
+                var grpc = new Fakes.GrpcPlane(pki, true)) {
+            var options = options(authority, certificate("orders", 3600)).build();
+            for (var plane : List.of(http.endpoint, grpc.endpoint)) {
+                try (var client = new Client(plane, options)) {
+                    assertTrue(client.evaluate(ASK).decision(), plane);
+                }
+            }
+            for (var checker : List.of(http.checker, grpc.checker)) {
+                var call = checker.seen.get(0);
+                assertEquals("Bearer", call.scheme());
+                assertEquals(call.peerX5t(), call.claims().path("cnf").path("x5t#S256").asText());
+            }
+            assertTrue(authority.asks.stream().allMatch(ask -> ask.get("dpop").equals("false")), "no proof at /token");
+        }
+    }
+
+    /** gRPC on TLS: the proof is `dpop` metadata, its htu the method's, and a `use_dpop_nonce` refusal is signed again once. */
+    @Test
+    void grpcSendsTheProofAsMetadataAndRetriesTheNonceOnce() throws Exception {
+        try (var authority = new Fakes.Authority(pki); var plane = new Fakes.GrpcPlane(pki, false);
+                var client = new Client(plane.endpoint, options(authority, certificate("orders", 3600)).build())) {
+            assertTrue(client.evaluate(ASK).decision());
+            var seen = plane.checker.seen;
+            assertEquals(2, seen.size());
+            assertEquals("DPoP", seen.get(0).scheme());
+            assertNull(seen.get(0).nonce());
+            assertEquals("plane-nonce-1", seen.get(1).nonce());
+            // A replica's new nonce: the held one is refused, and the call signed again with the new one.
+            plane.checker.nonce = "plane-nonce-2";
+            assertTrue(client.evaluate(ASK).decision());
+            assertEquals(List.of("plane-nonce-1", "plane-nonce-2"),
+                    seen.subList(2, 4).stream().map(Fakes.Seen::nonce).toList());
+            // A second refusal is the answer, never a loop.
+            plane.checker.refuseEveryProof = true;
+            var refusal = assertThrows(Refusal.class, () -> client.evaluate(ASK));
+            assertEquals(Refusal.USE_DPOP_NONCE, refusal.code());
+            assertEquals(6, seen.size(), "one proof and one retry");
+        }
+    }
+
+    /** A token that is not the one asked is never sent: another audience, issuer, type or confirmation. */
+    @Test
+    void aTokenThatIsNotTheOneAskedIsRefused() throws Exception {
+        Map<String, java.util.function.Function<Map<String, Object>, Map<String, Object>>> tampers = Map.of(
+                "aud", claims -> { claims.put("aud", "permguard://acme.com/global/eu-west-1/data-plane/other"); return claims; },
+                "iss", claims -> { claims.put("iss", "https://elsewhere"); return claims; },
+                "cnf", claims -> { claims.put("cnf", Map.of("jkt", "another")); return claims; },
+                "both", claims -> { claims.put("cnf", Map.of("jkt", "a", "x5t#S256", "b")); return claims; });
+        for (var tamper : tampers.entrySet()) {
+            try (var authority = new Fakes.Authority(pki); var plane = new Fakes.HttpPlane(pki, false, List.of());
+                    var client = new Client(plane.endpoint, options(authority, certificate("orders", 3600)).build())) {
+                authority.tamper = tamper.getValue();
+                var refusal = assertThrows(Refusal.class, () -> client.evaluate(ASK), tamper.getKey());
+                assertEquals(Refusal.UNAUTHENTICATED, refusal.code(), tamper.getKey());
+                assertTrue(plane.checker.seen.isEmpty(), tamper.getKey() + ": nothing sent");
+            }
+        }
+        try (var authority = new Fakes.Authority(pki); var plane = new Fakes.HttpPlane(pki, false, List.of());
+                var client = new Client(plane.endpoint, options(authority, certificate("orders", 3600)).build())) {
+            authority.tokenType = "Bearer";
+            assertEquals(Refusal.UNAUTHENTICATED, assertThrows(Refusal.class, () -> client.evaluate(ASK)).code());
+        }
+    }
+
+    /** Renewal: a third of the lifetime left, a new token; while the Authority Plane fails, the held one serves until it ends. */
+    @Test
+    void aTokenIsRenewedAheadAndTheHeldOneServesWhileTheAuthorityPlaneFails() throws Exception {
+        try (var authority = new Fakes.Authority(pki); var plane = new Fakes.HttpPlane(pki, false, List.of());
+                var client = new Client(plane.endpoint, options(authority, certificate("orders", 3600)).build())) {
+            // Six seconds, renewed two ahead: four seconds on, in whole seconds four or five have
+            // passed, so the token is due for renewal and still valid.
+            authority.expiresIn = 6;
+            assertTrue(client.evaluate(ASK).decision());
+            assertEquals(1, authority.asks.size());
+            Thread.sleep(4_200);
+            authority.down = true;
+            assertTrue(client.evaluate(ASK).decision(), "renewal failed: the held token serves");
+            authority.down = false;
+            assertTrue(client.evaluate(ASK).decision());
+            assertEquals(2, authority.asks.size(), "renewed once the Authority Plane answers");
+        }
+    }
+
+    /** SEC-020: a new certificate is a new token and a new connection that shows it. */
+    @Test
+    void sec_020_a_rotated_certificate_is_a_new_token_and_a_new_connection() throws Exception {
+        try (var authority = new Fakes.Authority(pki); var tls = new Fakes.HttpPlane(pki, false, List.of());
+                var mtls = new Fakes.HttpPlane(pki, true, List.of())) {
+            Path[] files = pki.credential(directory, "orders", ORDERS, "EC", 3600);
+            var credential = Credential.fromFiles(files[0], files[1]);
+            try (var onTls = new Client(tls.endpoint, options(authority, credential).build());
+                    var onMtls = new Client(mtls.endpoint, options(authority, credential).build())) {
+                onTls.evaluate(ASK);
+                onMtls.evaluate(ASK);
+                pki.credential(directory, "orders", ORDERS, "EC", 7200);
+                Files.setLastModifiedTime(files[0], java.nio.file.attribute.FileTime.fromMillis(System.currentTimeMillis() + 5_000));
+                onTls.evaluate(ASK);
+                onMtls.evaluate(ASK);
+            }
+            var tlsCalls = tls.checker.seen.stream().filter(call -> call.nonce() != null).toList();
+            assertNotEquals(tlsCalls.get(0).proofJkt(), tlsCalls.get(tlsCalls.size() - 1).proofJkt(), "a new key, a new jkt");
+            var mtlsCalls = mtls.checker.seen;
+            assertNotEquals(mtlsCalls.get(0).peerX5t(), mtlsCalls.get(1).peerX5t(), "a new connection shows the new certificate");
+            assertEquals(mtlsCalls.get(1).peerX5t(), mtlsCalls.get(1).claims().path("cnf").path("x5t#S256").asText());
+        }
+    }
+
+    /** Run a Plane with its credential: an expired certificate gets no new token. */
+    @Test
+    void anExpiredCertificateGetsNoToken() throws Exception {
+        try (var authority = new Fakes.Authority(pki); var plane = new Fakes.HttpPlane(pki, false, List.of());
+                var client = new Client(plane.endpoint, options(authority, certificate("orders", -10)).build())) {
+            assertEquals(Refusal.UNAUTHENTICATED, assertThrows(Refusal.class, () -> client.evaluate(ASK)).code());
+            assertTrue(authority.asks.isEmpty());
+        }
+    }
+
+    /** `expect_identifier`: the data plane is trusted only when its certificate's URI SAN is the resource. */
+    @Test
+    void expectIdentifierTrustsOnlyTheResource() throws Exception {
+        try (var authority = new Fakes.Authority(pki);
+                var right = new Fakes.HttpPlane(pki, false, List.of(Fakes.RESOURCE));
+                var wrong = new Fakes.HttpPlane(pki, false, List.of("permguard://acme.com/global/eu-west-1/data-plane/other"))) {
+            var options = options(authority, certificate("orders", 3600)).expectIdentifier(true).build();
+            try (var client = new Client(right.endpoint, options)) {
+                assertTrue(client.evaluate(ASK).decision());
+            }
+            try (var client = new Client(wrong.endpoint, options)) {
+                var refusal = assertThrows(Refusal.class, () -> client.evaluate(ASK));
+                assertEquals(Refusal.IDENTITY_MISMATCH, refusal.code());
+                assertEquals(Refusal.CONFLICT, refusal.errorClass());
+            }
+            assertTrue(wrong.checker.seen.isEmpty(), "nothing sent to another Plane");
+        }
+        // Over gRPC too: a data plane whose certificate names no URI SAN is not the resource.
+        try (var authority = new Fakes.Authority(pki); var unnamed = new Fakes.GrpcPlane(pki, false)) {
+            var options = options(authority, certificate("orders", 3600)).expectIdentifier(true).build();
+            try (var client = new Client(unnamed.endpoint, options)) {
+                var refusal = assertThrows(Refusal.class, () -> client.evaluate(ASK));
+                assertEquals(Refusal.IDENTITY_MISMATCH, refusal.code());
+                assertEquals(Refusal.CONFLICT, refusal.errorClass());
+            }
+            assertTrue(unnamed.checker.seen.isEmpty(), "nothing sent to another Plane");
+        }
+    }
+
+    /** The Platform Plane names the Authority Plane; another one on a later read is another installation, never followed. */
+    @Test
+    void thePlatformDocumentIsCheckedAndAnotherAuthorityPlaneIsNeverFollowed() throws Exception {
+        try (var authority = new Fakes.Authority(pki)) {
+            var platform = new Platform(java.net.URI.create(authority.url), Tls.trust(ca), java.time.Duration.ofSeconds(5),
+                    java.time.Duration.ZERO);
+            assertEquals(Fakes.AUTHORITY, platform.document().authority().toString());
+            authority.issuer = authority.url + "/issuer";
+            assertEquals(authority.url + "/issuer", platform.document().issuer(), "a new issuer of the same one, followed");
+            authority.authority = "permguard://acme.com/global/eu-west-1/audit-plane";
+            assertEquals(Fakes.AUTHORITY, platform.document().authority().toString(), "a malformed document, not followed");
+            authority.authority = "permguard://acme.com/global/us-east-1/authority-plane";
+            assertEquals(Fakes.AUTHORITY, platform.document().authority().toString(),
+                    "another Authority Plane: another installation, never followed");
+            authority.authority = Fakes.AUTHORITY;
+            authority.down = true;
+            assertEquals(Fakes.AUTHORITY, platform.document().authority().toString(), "an unreachable one, the held serves");
+            authority.down = false;
+            authority.issuer = authority.url;
+            var held = platform.document();
+            assertEquals(authority.url, held.issuer());
+        }
+        for (String document : List.of("{\"version\":2}", "not json",
+                "{\"version\":1,\"org\":\"acme.com\",\"partition\":\"global\",\"platform\":\"permguard://acme.com/global/r/platform-plane\","
+                        + "\"authority\":{\"identifier\":\"permguard://acme.com/global/r/authority-plane\",\"url\":\"http://ap\",\"issuer\":\"i\"}}")) {
+            assertThrows(Refusal.class, () -> Platform.parse(document.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        }
+    }
+
+    /** A resource of another partition than the Platform Plane's is refused before a token is asked. */
+    @Test
+    void aResourceOutsideThePlatformsPartitionIsRefused() throws Exception {
+        try (var authority = new Fakes.Authority(pki); var plane = new Fakes.HttpPlane(pki, false, List.of());
+                var client = new Client(plane.endpoint, options(authority, certificate("orders", 3600))
+                        .resource("permguard://acme.org/global/eu-west-1/data-plane/billing-dp-01").build())) {
+            assertEquals(Refusal.USAGE, assertThrows(Refusal.class, () -> client.evaluate(ASK)).code());
+            assertTrue(authority.asks.isEmpty());
+        }
+    }
+
+    /** A JWT of {@code header} and {@code claims}, its signature a placeholder the client never checks. */
+    private static String jwt(String header, String claims) {
+        var encoder = java.util.Base64.getUrlEncoder().withoutPadding();
+        return encoder.encodeToString(header.getBytes(java.nio.charset.StandardCharsets.UTF_8)) + "."
+                + encoder.encodeToString(claims.getBytes(java.nio.charset.StandardCharsets.UTF_8)) + ".c2ln";
+    }
+
+    /**
+     * Credentials, 1. Create the CA (D-1141): a CA file holding an authority that constrains URI names,
+     * permitted or excluded, is refused before any connection, naming the file and the DNS form; a CA
+     * constrained to DNS names is trusted as any other, and a call goes through it.
+     */
+    @Test
+    void aCaFileThatConstrainsUriNamesIsRefused() throws Exception {
+        var uri = new GeneralSubtree[] {new GeneralSubtree(new GeneralName(GeneralName.uniformResourceIdentifier, "acme.com"))};
+        for (var constraints : List.of(new NameConstraints(uri, null), new NameConstraints(null, uri))) {
+            Path file = new Pki(constraints).caFile(Files.createTempDirectory(directory, "uri"));
+            var refusal = assertThrows(Refusal.class, () -> new Client("https://localhost:7443",
+                    Client.Options.builder().caFile(file).build()));
+            assertEquals(Refusal.USAGE, refusal.code());
+            for (String says : List.of(file.toString(), "constrains URI names", "DNS:<domain>")) {
+                assertTrue(refusal.getMessage().contains(says), refusal.getMessage());
+            }
+        }
+        var dns = new Pki(new NameConstraints(
+                new GeneralSubtree[] {new GeneralSubtree(new GeneralName(GeneralName.dNSName, "localhost"))}, null));
+        Path trusted = dns.caFile(Files.createTempDirectory(directory, "dns"));
+        var keys = Pki.keys("EC");
+        String given = accessToken("{\"jkt\":\"" + ProofKey.of(keys.getPrivate(), keys.getPublic()).jkt() + "\"}", 600);
+        // The listener's certificate names `localhost`, inside the DNS subtree, and the data plane's
+        // identifier as its URI SAN, which a DNS subtree leaves alone: proved with expectIdentifier.
+        try (var plane = new Fakes.HttpPlane(dns, false, List.of(Fakes.RESOURCE));
+                var client = new Client(plane.endpoint, Client.Options.builder().resource(Fakes.RESOURCE)
+                        .expectIdentifier(true).credential(Credential.fromToken(given, keys)).caFile(trusted).build())) {
+            assertTrue(client.evaluate(ASK).decision());
+        }
+    }
+
+    /** A client is refused before anything is sent when it cannot work: a credential in clear, no resource, no Platform Plane. */
+    @Test
+    void aClientThatCannotWorkIsRefusedAtConstruction() throws Exception {
+        var credential = certificate("orders", 3600);
+        assertEquals(Refusal.USAGE, assertThrows(Refusal.class, () -> new Client("http://localhost:7443",
+                Client.Options.builder().credential(credential).resource(Fakes.RESOURCE).build())).code());
+        assertEquals(Refusal.USAGE, assertThrows(Refusal.class, () -> new Client("https://localhost:7443",
+                Client.Options.builder().credential(credential).platformEndpoint("https://p").build())).code());
+        assertEquals(Refusal.USAGE, assertThrows(Refusal.class, () -> new Client("grpcs://localhost:7443",
+                Client.Options.builder().credential(credential).resource(Fakes.RESOURCE)
+                        .platformEndpoint("http://platform").build())).code());
+        assertEquals(Refusal.INVALID_ARGUMENT, assertThrows(Refusal.class, () -> new Client("https://localhost:7443",
+                Client.Options.builder().resource("permguard://acme.com/global/eu-west-1/control-plane/billing").build())).code());
+        assertEquals(Refusal.INVALID_ARGUMENT, assertThrows(Refusal.class, () -> new Client("https://localhost:7443",
+                Client.Options.builder().resource("permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01/tenants/application/profile/native/zones/invoices").build())).code());
+    }
+
+    /** What a Plane checks, Header: a proof is signed with the credential's own key, of its algorithm. */
+    @Test
+    void aProofIsSignedWithTheCredentialsKey() throws Exception {
+        for (var algorithm : Map.of("EC", "SHA256withECDSAinP1363Format", "EC384", "SHA384withECDSAinP1363Format",
+                "Ed25519", "Ed25519", "RSA", "RSASSA-PSS").entrySet()) {
+            var keys = Pki.keys(algorithm.getKey());
+            var proofKey = ProofKey.of(keys.getPrivate(), keys.getPublic());
+            String proof = proofKey.proof("POST", "https://dp/x", "token", "n");
+            String[] parts = proof.split("\\.");
+            var verifier = Signature.getInstance(algorithm.getValue());
+            if (algorithm.getKey().equals("RSA")) {
+                verifier.setParameter(new java.security.spec.PSSParameterSpec("SHA-256", "MGF1",
+                        java.security.spec.MGF1ParameterSpec.SHA256, 32, 1));
+            }
+            verifier.initVerify(keys.getPublic());
+            verifier.update((parts[0] + "." + parts[1]).getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+            assertTrue(verifier.verify(java.util.Base64.getUrlDecoder().decode(parts[2])), algorithm.getKey());
+            var claims = Fakes.part(proof, 1);
+            assertEquals("n", claims.path("nonce").asText());
+            assertEquals(Fakes.b64(Fakes.sha256("token".getBytes())), claims.path("ath").asText());
+        }
+        var other = Pki.keys("EC");
+        var mine = Pki.keys("EC");
+        assertEquals(Refusal.USAGE, assertThrows(Refusal.class, () -> ProofKey.of(mine.getPrivate(), other.getPublic())).code());
+        // RFC 7638, section 3.1: the thumbprint of its example RSA key.
+        var jwk = new java.util.LinkedHashMap<String, String>();
+        jwk.put("e", "AQAB");
+        jwk.put("kty", "RSA");
+        jwk.put("n", "0vx7agoebGcQSuuPiLJXZptN9nndrQmbXEps2aiAFbWhM78LhWx4cbbfAAtVT86zwu1RK7aPFFxuhDR1L6tSoc_BJECPebWKRXjBZCiFV4n3oknjhMstn64tZ_2W-5JsGY4Hc5n9yBXArwl93lqt7_RN5w6Cf0h4QyQ5v-65YGjQR0_FDW2QvzqY368QQMicAtaSqzs8KJZgnYb9c7d0zgdAZHzu6qMQvRL5hajrn1n91CbOpbISD08qNLyrdkt-bFTWhAI4vMQFh6WeZu0fM4lFd2NcRwr3XPksINHaQ-G_xBniIqbw0Ls1jF44-csFCur-kEgU8awapJzKnqDKgw");
+        assertEquals("NzbLsXh8uDCcd-6MNwXF4W_7noWXFZAfHkxZsRGC9Xs", ProofKey.thumbprint(jwk));
+    }
+
+    /**
+     * SDKs, Present the JWT at `/token`: a JWT file is read again for each token and presented as a client
+     * assertion with a DPoP proof of a key the credential makes once, in memory, and shows no certificate;
+     * the token is bound to that key and sent with a proof of it.
+     */
+    @Test
+    void aJwtFileIsAClientAssertionBoundByDpopToAKeyOfItsOwn() throws Exception {
+        Path file = jwtFile(issuerJwt("first"));
+        try (var authority = new Fakes.Authority(pki); var plane = new Fakes.HttpPlane(pki, false, List.of());
+                var client = new Client(plane.endpoint, options(authority, Credential.fromJwtFile(file)).build())) {
+            authority.expiresIn = 3;
+            assertTrue(client.evaluate(ASK).decision());
+            Files.writeString(file, issuerJwt("second") + "\n");
+            Thread.sleep(3_200);
+            assertTrue(client.evaluate(ASK).decision());
+            assertEquals(2, authority.asks.size(), "a token each, the first expired");
+            var first = authority.asks.get(0);
+            var second = authority.asks.get(1);
+            assertEquals(issuerJwt("first"), first.get("client_assertion"));
+            assertEquals(issuerJwt("second"), second.get("client_assertion"), "the file read again for the next token");
+            assertEquals(Fakes.JWT_BEARER, first.get("client_assertion_type"));
+            assertEquals(Fakes.RESOURCE, first.get("resource"));
+            assertEquals("false", first.get("certificate"), "no certificate beside a JWT");
+            assertEquals("true", first.get("dpop"));
+            assertEquals(first.get("jkt"), second.get("jkt"), "one key, made once");
+            for (var call : plane.checker.seen) {
+                assertEquals("DPoP", call.scheme());
+                assertEquals(Fakes.BILLING, call.claims().path("sub").asText());
+                if (call.proofJkt() != null) assertEquals(first.get("jkt"), call.proofJkt(), "the proof of the bound key");
+            }
+        }
+    }
+
+    /** A JWT provider is asked for each token; a JWT already spent is refused `invalid_client`, saying to replace it. */
+    @Test
+    void aJwtProviderIsAskedForEachTokenAndASpentJwtIsRefused() throws Exception {
+        var calls = new AtomicInteger();
+        String spent = issuerJwt("once");
+        try (var authority = new Fakes.Authority(pki); var plane = new Fakes.GrpcPlane(pki, false);
+                var client = new Client(plane.endpoint, options(authority, Credential.fromJwtProvider(() -> {
+                    calls.incrementAndGet();
+                    return spent;
+                })).build())) {
+            authority.expiresIn = 3;
+            assertTrue(client.evaluate(ASK).decision());
+            assertEquals(1, calls.get());
+            Thread.sleep(3_200);
+            var refusal = assertThrows(Refusal.class, () -> client.evaluate(ASK));
+            assertEquals(2, calls.get(), "asked again for the next token");
+            assertEquals("invalid_client", refusal.code());
+            assertTrue(refusal.getMessage().contains("already used") && refusal.getMessage().contains("replace it"),
+                    refusal.getMessage());
+            assertFalse(refusal.getMessage().contains(spent), "a JWT is never printed");
+        }
+        try (var plane = new Fakes.HttpPlane(pki, false, List.of());
+                var client = new Client(plane.endpoint, Client.Options.builder().resource(Fakes.RESOURCE)
+                        .credential(Credential.fromJwtProvider(() -> null)).caFile(ca).build())) {
+            var refusal = assertThrows(Refusal.class, () -> client.evaluate(ASK));
+            assertEquals(Refusal.USAGE, refusal.code());
+            assertTrue(refusal.getMessage().contains("returned no JWT"), refusal.getMessage());
+        }
+    }
+
+    /** Who can use mTLS: a JWT has no certificate, and a listener that asks for one is refused before anything is sent. */
+    @Test
+    void aCredentialWithoutACertificateIsRefusedTowardMutualTls() throws Exception {
+        var keys = Pki.keys("EC");
+        String given = accessToken("{\"jkt\":\"" + ProofKey.of(keys.getPrivate(), keys.getPublic()).jkt() + "\"}", 600);
+        try (var authority = new Fakes.Authority(pki); var http = new Fakes.HttpPlane(pki, true, List.of());
+                var grpc = new Fakes.GrpcPlane(pki, true)) {
+            var asked = new AtomicInteger();
+            for (Credential credential : List.of(Credential.fromJwtProvider(() -> {
+                        asked.incrementAndGet();
+                        return issuerJwt("never");
+                    }), Credential.fromToken(given, keys))) {
+                for (var endpoint : List.of(http.endpoint, grpc.endpoint)) {
+                    try (var client = new Client(endpoint, options(authority, credential).build())) {
+                        var refusal = assertThrows(Refusal.class, () -> client.evaluate(ASK));
+                        assertEquals(Refusal.TLS_CLIENT_CERTIFICATE_REQUIRED, refusal.code(), endpoint);
+                        assertEquals("validation", refusal.errorClass());
+                        assertTrue(refusal.getMessage().contains(Credential.CERT), refusal.getMessage());
+                    }
+                }
+            }
+            assertEquals(0, asked.get(), "no JWT read");
+            assertTrue(authority.asks.isEmpty(), "no token asked");
+            assertTrue(http.checker.seen.isEmpty() && grpc.checker.seen.isEmpty(), "nothing sent");
+        }
+    }
+
+    /**
+     * SDKs, Token: a DPoP token given with the key pair of its `cnf.jkt` is sent with a proof of that key,
+     * never renewed; one for another resource, or expired, is refused before anything is sent; one not
+     * bound to the key given, without `exp`, or not an access token is refused when it is given.
+     */
+    @Test
+    void aDpopTokenGivenIsSentWithAProofOfItsKey() throws Exception {
+        var keys = Pki.keys("EC");
+        String jkt = ProofKey.of(keys.getPrivate(), keys.getPublic()).jkt();
+        String given = accessToken("{\"jkt\":\"" + jkt + "\"}", 600);
+        try (var plane = new Fakes.HttpPlane(pki, false, List.of());
+                var client = new Client(plane.endpoint, Client.Options.builder().resource(Fakes.RESOURCE)
+                        .credential(Credential.fromToken(given, keys)).caFile(ca).build())) {
+            assertTrue(client.evaluate(ASK).decision());
+            assertTrue(client.evaluate(ASK).decision());
+            var last = plane.checker.seen.get(plane.checker.seen.size() - 1);
+            assertEquals("DPoP", last.scheme());
+            assertEquals(jkt, last.proofJkt(), "the proof of the key given");
+            assertEquals(jkt, last.claims().path("cnf").path("jkt").asText());
+        }
+        var elsewhere = Credential.fromToken(jwt("{\"typ\":\"at+jwt\"}", "{\"aud\":\"permguard://acme.com/global/"
+                + "eu-west-1/data-plane/other\",\"exp\":" + (Instant.now().getEpochSecond() + 600) + ",\"cnf\":{\"jkt\":\""
+                + jkt + "\"}}"), keys);
+        var expired = Credential.fromToken(accessToken("{\"jkt\":\"" + jkt + "\"}", -5), keys);
+        try (var plane = new Fakes.HttpPlane(pki, false, List.of())) {
+            for (var refused : Map.of(Refusal.USAGE, elsewhere, Refusal.UNAUTHENTICATED, expired).entrySet()) {
+                try (var client = new Client(plane.endpoint, Client.Options.builder().resource(Fakes.RESOURCE)
+                        .credential(refused.getValue()).caFile(ca).build())) {
+                    assertEquals(refused.getKey(), assertThrows(Refusal.class, () -> client.evaluate(ASK)).code());
+                }
+            }
+            assertTrue(plane.checker.seen.isEmpty(), "nothing sent");
+        }
+        var other = Pki.keys("EC");
+        for (String refused : List.of(
+                accessToken("{\"jkt\":\"" + ProofKey.of(other.getPrivate(), other.getPublic()).jkt() + "\"}", 600),
+                accessToken("{\"jkt\":\"" + jkt + "\",\"x5t#S256\":\"x\"}", 600),
+                jwt("{\"typ\":\"at+jwt\"}", "{\"aud\":\"" + Fakes.RESOURCE + "\",\"cnf\":{\"jkt\":\"" + jkt + "\"}}"),
+                jwt("{\"typ\":\"JWT\"}", "{\"aud\":\"" + Fakes.RESOURCE + "\",\"exp\":1,\"cnf\":{\"jkt\":\"" + jkt + "\"}}"),
+                "opaque-token", "two words")) {
+            assertEquals(Refusal.USAGE, assertThrows(Refusal.class, () -> Credential.fromToken(refused, keys)).code(),
+                    refused);
+        }
+        assertFalse(Credential.fromToken(given, keys).toString().contains(given.substring(0, 10)), "a token is never printed");
+        assertThrows(IllegalArgumentException.class, () -> Client.Options.builder().header("Authorization", "Bearer x"));
+        assertThrows(IllegalArgumentException.class, () -> Client.Options.builder().header("DPoP", "x"));
+    }
+
+    /**
+     * SDKs, Token: a certificate-bound token given with its certificate and key is sent as `Bearer`
+     * beside the certificate toward an mTLS listener; a TLS listener cannot check it, and it is refused there.
+     */
+    @Test
+    void aCertificateBoundTokenGivenTravelsBesideItsCertificate() throws Exception {
+        var keys = Pki.keys("EC");
+        var issued = pki.issue(keys, List.of(), List.of(ORDERS), 3600);
+        var certificate = new Credential.Certificate(List.of(issued, pki.ca), keys.getPrivate());
+        String given = accessToken("{\"x5t#S256\":\"" + Fakes.x5t(issued) + "\"}", 600);
+        try (var mtls = new Fakes.GrpcPlane(pki, true); var tls = new Fakes.HttpPlane(pki, false, List.of())) {
+            var options = Client.Options.builder().resource(Fakes.RESOURCE)
+                    .credential(Credential.fromToken(given, certificate)).caFile(ca).build();
+            try (var client = new Client(mtls.endpoint, options)) {
+                assertTrue(client.evaluate(ASK).decision());
+            }
+            var call = mtls.checker.seen.get(0);
+            assertEquals("Bearer", call.scheme());
+            assertEquals(Fakes.x5t(issued), call.peerX5t(), "the certificate on the connection");
+            try (var client = new Client(tls.endpoint, options)) {
+                var refusal = assertThrows(Refusal.class, () -> client.evaluate(ASK));
+                assertEquals(Refusal.USAGE, refusal.code());
+                assertTrue(refusal.getMessage().contains("cnf.x5t#S256"), refusal.getMessage());
+            }
+            assertTrue(tls.checker.seen.isEmpty(), "nothing sent");
+        }
+        assertEquals(Refusal.USAGE, assertThrows(Refusal.class, () -> Credential.fromToken(
+                accessToken("{\"x5t#S256\":\"another\"}", 600), certificate)).code());
+    }
+
+    /** An extension: a credential of its own, outside the SDK, whose tokens come from a token service of its own. */
+    private static final class OwnTokens implements Credential {
+        final ProofKey key = ProofKey.generate();
+        final List<TokenRequest> asked = new ArrayList<>();
+        volatile String bound;
+
+        @Override
+        public Certificate certificate() {
+            return null;
+        }
+
+        @Override
+        public ProofKey proofKey() {
+            return key;
+        }
+
+        @Override
+        public Token token(TokenRequest request) {
+            asked.add(request);
+            String value = jwt("{\"typ\":\"at+jwt\"}", "{\"aud\":\"" + request.resource() + "\",\"cnf\":{\"jkt\":\""
+                    + key.jkt() + "\"}}");
+            return new Token(value, Token.Type.DPOP, Instant.now().plusSeconds(600), bound != null ? bound : key.jkt());
+        }
+    }
+
+    /** An extension that reuses the SDK's token endpoint with a JWT of its own. */
+    private static final class OwnAssertion implements Credential {
+        final ProofKey key = ProofKey.generate();
+
+        @Override
+        public Certificate certificate() {
+            return null;
+        }
+
+        @Override
+        public ProofKey proofKey() {
+            return key;
+        }
+
+        @Override
+        public Token token(TokenRequest request) {
+            return request.endpoint().exchangeAssertion(issuerJwt("extension"));
+        }
+    }
+
+    /**
+     * D31: a package outside the SDK implements the abstraction with no change to the SDK. The client asks it
+     * the three questions: no certificate, so a TLS listener and a DPoP token; its proofs signed with its key;
+     * a token for the resource, held while it serves; one bound to another key is never sent.
+     */
+    @Test
+    void anExtensionImplementsTheAbstraction() throws Exception {
+        var own = new OwnTokens();
+        try (var plane = new Fakes.HttpPlane(pki, false, List.of());
+                var client = new Client(plane.endpoint, Client.Options.builder().resource(Fakes.RESOURCE)
+                        .credential(own).caFile(ca).build())) {
+            assertTrue(client.evaluate(ASK).decision());
+            assertTrue(client.evaluate(ASK).decision());
+            assertEquals(1, own.asked.size(), "one token, held");
+            assertEquals(Fakes.RESOURCE, own.asked.get(0).resource());
+            assertEquals(TokenRequest.Binding.DPOP, own.asked.get(0).binding());
+            var last = plane.checker.seen.get(plane.checker.seen.size() - 1);
+            assertEquals("DPoP", last.scheme());
+            assertEquals(own.key.jkt(), last.proofJkt());
+        }
+        var lying = new OwnTokens();
+        lying.bound = "another";
+        try (var plane = new Fakes.HttpPlane(pki, false, List.of());
+                var client = new Client(plane.endpoint, Client.Options.builder().resource(Fakes.RESOURCE)
+                        .credential(lying).caFile(ca).build())) {
+            assertEquals(Refusal.UNAUTHENTICATED, assertThrows(Refusal.class, () -> client.evaluate(ASK)).code());
+            assertTrue(plane.checker.seen.isEmpty(), "nothing sent");
+        }
+        var reusing = new OwnAssertion();
+        try (var authority = new Fakes.Authority(pki); var plane = new Fakes.HttpPlane(pki, false, List.of());
+                var client = new Client(plane.endpoint, options(authority, reusing).build())) {
+            assertTrue(client.evaluate(ASK).decision());
+            assertEquals(issuerJwt("extension"), authority.asks.get(0).get("client_assertion"));
+            assertEquals(reusing.key.jkt(), authority.asks.get(0).get("jkt"), "bound to the extension's key");
+        }
+    }
+
+    /**
+     * SDKs: the one credential the environment names, by the `PERMGUARD_CREDENTIAL_*` variables; none, two,
+     * or half of one is refused, naming the variables; `SPIFFE_ENDPOINT_SOCKET` alone is no credential.
+     */
+    @Test
+    void theEnvironmentNamesOneCredential() {
+        assertTrue(Environment.credential(Map.of(Credential.CERT, "c", Credential.KEY, "k")) instanceof CertificateFiles);
+        assertTrue(Environment.credential(Map.of(Credential.CERT, "c", Credential.KEY, "k", Credential.CHAIN, "i"))
+                .toString().contains("chain i"));
+        assertTrue(Environment.credential(Map.of(Credential.SPIFFE_SOCKET, "unix:///run/spire/agent.sock"))
+                instanceof WorkloadApi);
+        assertTrue(Environment.credential(Map.of(Credential.SPIFFE_SOCKET, "unix:///s", Credential.SPIFFE_ID,
+                "spiffe://acme.com/ns/checkout")).toString().contains("spiffe://acme.com/ns/checkout"));
+        assertTrue(Environment.credential(Map.of(Credential.JWT_FILE, "/run/ci/permguard.jwt")) instanceof JwtAssertion);
+        Map<Map<String, String>, List<String>> refused = Map.of(
+                Map.of(), List.of(Credential.CERT, Credential.KEY, Credential.CHAIN, Credential.SPIFFE_SOCKET,
+                        Credential.SPIFFE_ID, Credential.JWT_FILE, "SPIFFE_ENDPOINT_SOCKET alone is none"),
+                Map.of("SPIFFE_ENDPOINT_SOCKET", "unix:///s"), List.of(Credential.SPIFFE_SOCKET),
+                Map.of(Credential.CERT, "c"), List.of(Credential.CERT, Credential.KEY),
+                Map.of(Credential.CHAIN, "i", Credential.KEY, "k"), List.of(Credential.CERT, Credential.KEY),
+                Map.of(Credential.SPIFFE_ID, "spiffe://acme.com/x"), List.of(Credential.SPIFFE_ID, Credential.SPIFFE_SOCKET),
+                Map.of(Credential.JWT_FILE, "j", Credential.SPIFFE_SOCKET, "unix:///s"),
+                        List.of("more than one", Credential.JWT_FILE, Credential.SPIFFE_SOCKET),
+                Map.of(Credential.JWT_FILE, "j", Credential.CERT, "c", Credential.KEY, "k"),
+                        List.of("more than one", Credential.JWT_FILE, Credential.CERT));
+        refused.forEach((env, named) -> {
+            var refusal = assertThrows(Refusal.class, () -> Environment.credential(env), env.toString());
+            assertEquals(Refusal.USAGE, refusal.code(), env.toString());
+            for (String name : named) assertTrue(refusal.getMessage().contains(name), refusal.getMessage());
+        });
+    }
+
+    /** SEC-015: a private key or a JWT file others may read is refused, as the CLI refuses it. */
+    @Test
+    void sec_015_a_key_or_jwt_file_others_may_read_is_refused() throws Exception {
+        try (var authority = new Fakes.Authority(pki); var plane = new Fakes.HttpPlane(pki, false, List.of())) {
+            Path[] files = pki.credential(directory, "orders", ORDERS, "EC", 3600);
+            Files.setPosixFilePermissions(files[1], PosixFilePermissions.fromString("rw-r--r--"));
+            try (var client = new Client(plane.endpoint, options(authority, Credential.fromFiles(files[0], files[1])).build())) {
+                var refusal = assertThrows(Refusal.class, () -> client.evaluate(ASK));
+                assertEquals(Refusal.USAGE, refusal.code());
+                assertTrue(refusal.getMessage().contains("chmod 600"), refusal.getMessage());
+            }
+            Path jwt = jwtFile(issuerJwt("j"));
+            Files.setPosixFilePermissions(jwt, PosixFilePermissions.fromString("rw-rw----"));
+            try (var client = new Client(plane.endpoint, options(authority, Credential.fromJwtFile(jwt)).build())) {
+                var refusal = assertThrows(Refusal.class, () -> client.evaluate(ASK));
+                assertEquals(Refusal.USAGE, refusal.code());
+                assertTrue(refusal.getMessage().contains("the JWT file " + jwt
+                        + ": may be read by others than its owner: chmod 600 it"), refusal.getMessage());
+            }
+            // The CLI's rule: the reader's own file is named, not linked to.
+            Files.setPosixFilePermissions(jwt, PosixFilePermissions.fromString("rw-------"));
+            Path linked = Files.createSymbolicLink(jwt.resolveSibling("linked.jwt"), jwt);
+            try (var client = new Client(plane.endpoint, options(authority, Credential.fromJwtFile(linked)).build())) {
+                var refusal = assertThrows(Refusal.class, () -> client.evaluate(ASK));
+                assertTrue(refusal.getMessage().contains("is a link: name the file itself"), refusal.getMessage());
+            }
+            assertTrue(authority.asks.isEmpty(), "nothing read, nothing asked");
+        }
+    }
+
+    /** A certificate with its chain in a file of its own: the intermediates follow the certificate on the wire. */
+    @Test
+    void aChainFileFollowsTheCertificate() throws Exception {
+        Path[] files = pki.credential(directory, "orders", ORDERS, "EC", 3600);
+        String both = Files.readString(files[0]);
+        int split = both.indexOf("-----BEGIN CERTIFICATE-----", 1);
+        Files.writeString(files[0], both.substring(0, split));
+        Path chain = directory.resolve("chain.pem");
+        Files.writeString(chain, both.substring(split));
+        var credential = Credential.fromFiles(files[0], files[1], chain);
+        var shown = credential.certificate();
+        assertEquals(2, shown.chain().size(), "the certificate, then its chain");
+        assertEquals(pki.ca, shown.chain().get(1));
+        assertEquals(ORDERS, shown.uri());
+        try (var authority = new Fakes.Authority(pki); var plane = new Fakes.HttpPlane(pki, true, List.of());
+                var client = new Client(plane.endpoint, options(authority, credential).build())) {
+            assertTrue(client.evaluate(ASK).decision());
+            assertEquals(ORDERS, authority.asks.get(0).get("client_id"));
+        }
+    }
+
+    /** Without a Platform Plane a built-in credential asks no token, and the refusal names where to read it. */
+    @Test
+    void aBuiltInCredentialWithoutAPlatformPlaneIsRefused() throws Exception {
+        org.junit.jupiter.api.Assumptions.assumeTrue(System.getenv(Client.PLATFORM_ENDPOINT) == null,
+                Client.PLATFORM_ENDPOINT + " is set in this environment");
+        try (var plane = new Fakes.HttpPlane(pki, false, List.of());
+                var client = new Client(plane.endpoint, Client.Options.builder().resource(Fakes.RESOURCE)
+                        .credential(Credential.fromJwtProvider(() -> issuerJwt("p"))).caFile(ca).build())) {
+            var refusal = assertThrows(Refusal.class, () -> client.evaluate(ASK));
+            assertEquals(Refusal.USAGE, refusal.code());
+            assertTrue(refusal.getMessage().contains(Client.PLATFORM_ENDPOINT), refusal.getMessage());
+            assertTrue(plane.checker.seen.isEmpty());
+        }
+    }
+}

@@ -89,59 +89,61 @@ class DataPlaneE2E {
         }
     }
 
+    private static Client.Options options(Credential credential) {
+        return Client.Options.builder()
+                .resource(System.getenv("E2E_RESOURCE"))
+                .credential(credential)
+                .platformEndpoint(System.getenv("E2E_PLATFORM"))
+                .caFile(Path.of(System.getenv("E2E_CA")))
+                .build();
+    }
+
     /**
      * With a certificate as the credential: the SDK reads the Authority Plane at the Platform Plane,
      * asks its token toward the data plane's identifier and sends it as the listener's profile asks,
      * a DPoP-bound token with its proof on the TLS listener ({@code E2E_HTTPS}) and a
      * certificate-bound one beside the certificate on the mTLS listener ({@code E2E_GRPCS_MTLS}).
-     * {@code scripts/e2e-server.sh} serves both and names the developer's certificate it attests.
+     * {@code E2E_CERT} is a person's, the development developer's; {@code E2E_WORKLOAD_CERT} is the
+     * workload {@code …/tenants/application/workload/sdk}'s, whose identity admits the development CA's
+     * Identity Source and holds {@code evaluator} on every data plane.
      */
     @Test
     void withACertificateOnTlsAndMutualTls() throws Exception {
-        var platform = System.getenv("E2E_PLATFORM");
-        assertNotNull(platform, "E2E_PLATFORM names the Platform Plane");
-        var credentials = Credentials.fromFiles(Path.of(System.getenv("E2E_CERT")), Path.of(System.getenv("E2E_KEY")));
-        var options = Client.Options.builder()
-                .resource(System.getenv("E2E_RESOURCE"))
-                .credentials(credentials)
-                .platformEndpoint(platform)
-                .caFile(Path.of(System.getenv("E2E_CA")))
-                .build();
-        // E2E_GRPCS, a gRPC listener on TLS, when the server runs one.
-        for (var variable : List.of("E2E_HTTPS", "E2E_GRPCS", "E2E_GRPCS_MTLS")) {
-            if (System.getenv(variable) == null) continue;
-            try (var client = new Client(System.getenv(variable), options)) {
-                assertTrue(client.evaluate(ask("alice").build()).decision(), variable + ": alice reads");
-                assertFalse(client.evaluate(ask("bob").build()).decision(), variable + ": bob reads");
-                // An authenticated caller is answered signed.
-                var signed = client.evaluate(ask("alice").requestNonce("ZTJlLW5vbmNlLTE2LWJ5dGVz").build());
-                assertNotNull(signed.attestation(), variable + ": a signed answer");
+        assertNotNull(System.getenv("E2E_PLATFORM"), "E2E_PLATFORM names the Platform Plane");
+        var credentials = List.of(
+                Credential.fromFiles(Path.of(System.getenv("E2E_CERT")), Path.of(System.getenv("E2E_KEY"))),
+                Credential.fromFiles(Path.of(System.getenv("E2E_WORKLOAD_CERT")),
+                        Path.of(System.getenv("E2E_WORKLOAD_KEY"))));
+        for (var credential : credentials) {
+            // E2E_GRPCS, a gRPC listener on TLS, when the server runs one.
+            for (var variable : List.of("E2E_HTTPS", "E2E_GRPCS", "E2E_GRPCS_MTLS")) {
+                if (System.getenv(variable) == null) continue;
+                try (var client = new Client(System.getenv(variable), options(credential))) {
+                    assertTrue(client.evaluate(ask("alice").build()).decision(), variable + ": alice reads");
+                    assertFalse(client.evaluate(ask("bob").build()).decision(), variable + ": bob reads");
+                    // An authenticated caller is answered signed.
+                    var signed = client.evaluate(ask("alice").requestNonce("ZTJlLW5vbmNlLTE2LWJ5dGVz").build());
+                    assertNotNull(signed.attestation(), variable + ": a signed answer");
+                }
             }
         }
     }
 
     /**
-     * With an access key: a bearer toward the TLS listener; toward the mTLS listener it is refused
-     * before anything is sent, {@code tls_client_certificate_required}. {@code E2E_KEY_FILE} names
-     * a service account's key file whose rights give {@code evaluator} on the data plane.
+     * A credential without a certificate, a JWT, reaches TLS listeners only: toward the mTLS listener it
+     * is refused before anything is sent, {@code tls_client_certificate_required}, and no JWT is read.
      */
     @Test
-    void withAnAccessKey() throws Exception {
-        var keyFile = System.getenv("E2E_KEY_FILE");
-        assertNotNull(keyFile, "E2E_KEY_FILE names a service account's key file");
-        var options = Client.Options.builder()
-                .resource(System.getenv("E2E_RESOURCE"))
-                .credentials(Credentials.fromSecretKeyFile(Path.of(keyFile)))
-                .platformEndpoint(System.getenv("E2E_PLATFORM"))
-                .caFile(Path.of(System.getenv("E2E_CA")))
-                .build();
-        try (var client = new Client(System.getenv("E2E_HTTPS"), options)) {
-            assertTrue(client.evaluate(ask("alice").build()).decision(), "alice reads");
-            assertFalse(client.evaluate(ask("bob").build()).decision(), "bob reads");
-        }
-        try (var client = new Client(System.getenv("E2E_GRPCS_MTLS"), options)) {
+    void aCredentialWithoutACertificateIsRefusedTowardMutualTls() throws Exception {
+        var read = new java.util.concurrent.atomic.AtomicInteger();
+        var credential = Credential.fromJwtProvider(() -> {
+            read.incrementAndGet();
+            return "e30.e30.c2ln";
+        });
+        try (var client = new Client(System.getenv("E2E_GRPCS_MTLS"), options(credential))) {
             assertEquals(Refusal.TLS_CLIENT_CERTIFICATE_REQUIRED,
                     assertThrows(Refusal.class, () -> client.evaluate(ask("alice").build())).code());
         }
+        assertEquals(0, read.get(), "no JWT read");
     }
 }

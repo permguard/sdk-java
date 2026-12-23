@@ -62,6 +62,8 @@ final class Fakes {
     static final ObjectMapper JSON = new ObjectMapper();
     static final String AUTHORITY = "permguard://acme.com/global/eu-west-1/authority-plane";
     static final String RESOURCE = "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01";
+    static final String JWT_BEARER = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer";
+    static final String BILLING = "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/workload/billing";
 
     private Fakes() {}
 
@@ -163,8 +165,9 @@ final class Fakes {
         volatile String authority = AUTHORITY;
         volatile String issuer;
         volatile long expiresIn = 600;
-        volatile boolean bindEveryToken;
         volatile boolean down;
+        /** The client assertions admitted: one presented again is refused, as a spent JWT is. */
+        final java.util.Set<String> spent = java.util.concurrent.ConcurrentHashMap.newKeySet();
         /** What the next token is changed to: a wrong {@code aud}, {@code iss}, type or confirmation. */
         volatile Function<Map<String, Object>, Map<String, Object>> tamper = claims -> claims;
         volatile String tokenType;
@@ -202,18 +205,24 @@ final class Fakes {
                     .map(pair -> pair.split("=", 2))
                     .collect(Collectors.toMap(pair -> pair[0], pair -> URLDecoder.decode(pair[1], StandardCharsets.UTF_8)));
             var ask = new java.util.HashMap<>(form);
-            String basic = exchange.getRequestHeaders().getFirst("Authorization");
             X509Certificate certificate = peer(((HttpsExchange) exchange).getSSLSession());
             String dpop = exchange.getRequestHeaders().getFirst("DPoP");
-            ask.put("basic", String.valueOf(basic != null));
+            assertTrue(exchange.getRequestHeaders().getFirst("Authorization") == null, "no secret in a header");
             ask.put("certificate", String.valueOf(certificate != null));
             ask.put("dpop", String.valueOf(dpop != null));
+            String assertion = form.get("client_assertion");
             String subject;
-            if (basic != null) {
-                String pair = new String(Base64.getDecoder().decode(basic.substring("Basic ".length())), StandardCharsets.UTF_8);
-                assertEquals("pgak_test:pgsk_test", URLDecoder.decode(pair, StandardCharsets.UTF_8));
-                assertTrue(form.get("client_id") == null, "an access key in Basic only");
-                subject = "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/service-account/sdk";
+            if (assertion != null) {
+                // private_key_jwt: the JWT is the client's authentication, bound to the proof's key.
+                assertEquals(JWT_BEARER, form.get("client_assertion_type"));
+                assertTrue(certificate == null, "a client authenticates once: no certificate beside an assertion");
+                assertTrue(form.get("client_id") == null, "no client_id beside the assertion");
+                if (dpop == null) {
+                    answer(exchange, 400, "{\"error\":\"invalid_dpop_proof\",\"error_description\":\"a JWT's token "
+                            + "is bound to the caller's key\"}", Map.of());
+                    return;
+                }
+                subject = BILLING;
             } else {
                 assertTrue(certificate != null, "a certificate on the connection");
                 var uris = certificate.getSubjectAlternativeNames().stream().map(name -> (String) name.get(1)).toList();
@@ -237,14 +246,15 @@ final class Fakes {
                     verifier.update((parts[0] + "." + parts[1]).getBytes(StandardCharsets.US_ASCII));
                     assertTrue(verifier.verify(Base64.getUrlDecoder().decode(parts[2])), "the proof is the certificate's key");
                 }
+                if (assertion != null && !spent.add(assertion)) {
+                    answer(exchange, 401, "{\"error\":\"invalid_client\"}", Map.of());
+                    return;
+                }
+                ask.put("jkt", proof.jkt());
                 cnf.put("jkt", proof.jkt());
                 type = "DPoP";
-            } else if (certificate != null) {
+            } else {
                 cnf.put("x5t#S256", x5t(certificate));
-            } else if (bindEveryToken) {
-                answer(exchange, 400, "{\"error\":\"invalid_dpop_proof\",\"error_description\":\"an access key's token is "
-                        + "bound to a key: send a DPoP proof\"}", Map.of());
-                return;
             }
             asks.add(ask);
             var claims = new java.util.LinkedHashMap<String, Object>();
@@ -252,7 +262,7 @@ final class Fakes {
             claims.put("sub", subject);
             claims.put("aud", form.get("resource"));
             claims.put("exp", System.currentTimeMillis() / 1000 + expiresIn);
-            if (!cnf.isEmpty()) claims.put("cnf", cnf);
+            claims.put("cnf", cnf);
             var token = b64("{\"alg\":\"EdDSA\",\"typ\":\"at+jwt\"}".getBytes(StandardCharsets.UTF_8)) + "."
                     + b64(JSON.writeValueAsBytes(tamper.apply(claims))) + ".c2ln";
             answer(exchange, 200, JSON.writeValueAsString(Map.of("access_token", token,
@@ -303,8 +313,8 @@ final class Fakes {
             assertEquals("Bearer", scheme);
             assertTrue(dpop == null, "no proof beside a bearer");
             seen.add(new Seen(scheme, claims, null, peerX5t, null));
-            if (peer != null) assertEquals(peerX5t, claims.path("cnf").path("x5t#S256").asText(), "cnf.x5t#S256");
-            else assertTrue(claims.path("cnf").isMissingNode(), "a bearer on TLS carries no cnf");
+            assertTrue(peer != null, "a bearer travels beside the certificate it is bound to");
+            assertEquals(peerX5t, claims.path("cnf").path("x5t#S256").asText(), "cnf.x5t#S256");
             return null;
         }
     }

@@ -46,7 +46,7 @@ jobs:
           nohup bash scripts/e2e-server.sh serve "$RUNNER_TEMP/permguard" > "$RUNNER_TEMP/server.log" 2>&1 &
           bash scripts/e2e-server.sh setup "$RUNNER_TEMP/permguard"
           cat "$RUNNER_TEMP/permguard/e2e.env" >> "$GITHUB_ENV"
-      - name: Anonymous, a certificate and an access key, over HTTP and gRPC, on TLS and mutual TLS
+      - name: Anonymous, a person's and a workload's certificate, over HTTP and gRPC, on TLS and mutual TLS
         working-directory: sdk
         run: mvn --batch-mode test -Dtest=DataPlaneE2E
       - name: The server's log

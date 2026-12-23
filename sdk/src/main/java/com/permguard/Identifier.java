@@ -23,7 +23,7 @@ public final class Identifier {
             Pattern.compile("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}");
     private static final Pattern SEGMENT = Pattern.compile("[a-z0-9][a-z0-9-]{0,62}");
     private static final Pattern LABEL = Pattern.compile("[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?");
-    private static final List<String> PRINCIPALS = List.of("identity", "service-account");
+    private static final List<String> PRINCIPALS = List.of("identity", "workload");
 
     /** Whether a kind's identifier takes a name: always, never, or only an Audit or Inventory Plane's successor. */
     enum Naming { ALWAYS, NEVER, SUCCESSOR }
@@ -85,7 +85,7 @@ public final class Identifier {
     public String kind() { return kind; }
     /** The tenant of a principal or of a tenant's application, else {@code null}. */
     public String tenant() { return tenant; }
-    /** {@code identity} or {@code service-account} for a principal, else {@code null}. */
+    /** {@code identity} or {@code workload} for a principal, else {@code null}. */
     public String principal() { return principal; }
     /** The name, {@code null} for a kind one per partition. */
     public String name() { return name; }
@@ -126,7 +126,7 @@ public final class Identifier {
         String[] tail = Arrays.copyOfRange(segments, 4, segments.length);
         if (kind.equals("authority-plane") && tail.length == 4) {
             check(text, tail[0].equals("tenants") && isTenant(tail[1]) && PRINCIPALS.contains(tail[2])
-                    && isName(tail[3]), "a principal is tenants/{tenant}/{identity|service-account}/{name}");
+                    && isName(tail[3]), "a principal is tenants/{tenant}/{identity|workload}/{name}");
             return new Identifier(org, partition, region, kind, tail[1], tail[2], tail[3]);
         }
         if (kind.equals("application") && tail.length == 3) {

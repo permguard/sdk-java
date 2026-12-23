@@ -107,7 +107,7 @@ class DpopVectorsTest {
     }
 
     /**
-     * The vector key {@code entry} as the client's proof key: built as an attestation's, from its
+     * The vector key {@code entry} as the client's proof key: built as a certificate's, from its
      * private key and the public key it must match, its JWK the client's.
      */
     private static ProofKey proofKey(JsonNode entry) throws Exception {
@@ -154,8 +154,8 @@ class DpopVectorsTest {
             HttpTransport.validateEndpoint(endpoint, "gRPC");
             return GrpcTransport.htu(endpoint, path.substring(1));
         }
-        if (path.equals(Session.TOKEN_PATH)) {
-            return Session.tokenUrl(URI.create(publicUrl));
+        if (path.equals(TokenEndpoint.PATH)) {
+            return TokenEndpoint.url(URI.create(publicUrl));
         }
         URI endpoint = URI.create(publicUrl);
         HttpTransport.validateEndpoint(endpoint, "HTTP");

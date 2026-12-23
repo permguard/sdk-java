@@ -177,7 +177,7 @@ An explicit empty map replaces them with no inputs, and the SDK keeps that diffe
 var options = Client.Options.builder()
         .timeout(Duration.ofSeconds(5))
         .resource("permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01")
-        .credentials(Credentials.fromEnv())
+        .credential(Credential.fromEnv())
         .build();
 
 try (var client = new Client("grpcs://dp-01.billing.acme.internal:7443", options)) {
@@ -188,8 +188,8 @@ try (var client = new Client("grpcs://dp-01.billing.acme.internal:7443", options
 | Option             | Sets                                                                                                                                                                                                                       |
 | ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `resource`         | the data plane's identifier, the destination of every token; required with a credential, never taken from the server                                                                                                       |
-| `credentials`      | the one credential the client signs in with, see Credentials                                                                                                                                                               |
-| `platformEndpoint` | the Platform Plane's address; `PERMGUARD_PLATFORM_ENDPOINT` when not set                                                                                                                                                   |
+| `credential`       | the one credential the client proves itself with, see Credential                                                                                                                                                           |
+| `platformEndpoint` | the Platform Plane's address, where a built-in credential reads the Authority Plane; `PERMGUARD_PLATFORM_ENDPOINT` when not set                                                                                            |
 | `caFile`           | a PEM file of the authorities every server is checked against, read when the client is built; the JDK's otherwise                                                                                                          |
 | `expectIdentifier` | the data plane's certificate must name `resource` as its one URI SAN, else `identity_mismatch` before anything is sent                                                                                                     |
 | `timeout`          | the timeout of every call                                                                                                                                                                                                  |
@@ -199,49 +199,103 @@ Every call also has an overload that takes its own timeout.
 `getConfiguration` reads the data plane's discovery document.
 A server is trusted by its DNS name; a credential is sent only over `https://` and `grpcs://`, never in clear.
 `caFile` refuses, with `usage` before any connection, an authority whose name constraints state a URI subtree, permitted or excluded.
-TLS clients cannot verify a certificate under a URI subtree, so limit the CA with a DNS subtree instead, `nameConstraints=critical,permitted;DNS:<domain>`, as the server asks of an attestation CA.
+TLS clients cannot verify a certificate under a URI subtree, so limit the CA with a DNS subtree instead, `nameConstraints=critical,permitted;DNS:<domain>`, as the server asks of an Identity Source's CA.
 An `http://` or `https://` endpoint may also name a path, where a gateway serves the data plane: `https://gateway.acme.example/billing` sends every call below `/billing`, and its DPoP proofs name that URL; a `grpc://` or `grpcs://` endpoint names none.
 With `expectIdentifier` the data plane's certificate must also name `resource` as its URI SAN, on every connection, HTTP and gRPC, so a decision provably comes from that data plane: any other server is refused in the handshake, class `conflict`, code `identity_mismatch`, before a token is asked or a request sent.
-The client connects to every Plane itself and reads no proxy, from the environment or the JDK's system properties: a connection is what its listener's profile, its attestation and its DPoP nonce belong to.
+The client connects to every Plane itself and reads no proxy, from the environment or the JDK's system properties: a connection is what its listener's profile, its certificate and its DPoP nonce belong to.
 
-## Credentials
+## Credential
 
-The SDK reads a credential from files, obtains the token itself and renews it before it expires.
-It reads, at `PERMGUARD_PLATFORM_ENDPOINT`, the Platform Plane's document, `/.well-known/permguard-platform`: the Authority Plane's address and the issuer its tokens carry, once at the first call and again every five minutes.
-It asks the token at that Authority Plane, for the `resource` the client is given, and holds it until a third of its lifetime is left.
+The SDK reads a credential, obtains the token itself and renews it before it expires.
+A built-in credential reads, at `PERMGUARD_PLATFORM_ENDPOINT`, the Platform Plane's document, `/.well-known/permguard-platform`: the Authority Plane's address and the issuer its tokens carry, once at the first call and again every five minutes.
+It asks the token at that Authority Plane, for the `resource` the client is given, and the client holds it until a third of its lifetime is left.
 
-| Credential  | Environment                                                             | In code                                   |
-| ----------- | ----------------------------------------------------------------------- | ----------------------------------------- |
-| Access key  | `PERMGUARD_SECRET_KEY_FILE`: the key file `authority keys create` wrote | `Credentials.fromSecretKeyFile(path)`     |
-| Certificate | `PERMGUARD_TLS_CERT_FILE`, `PERMGUARD_TLS_KEY_FILE`                     | `Credentials.fromFiles(cert, key)`        |
-| SPIFFE      | `SPIFFE_ENDPOINT_SOCKET`: the Workload API                              | `Credentials.fromSpiffe(socket, id)`      |
-| Token       | none: a token given by the caller, never renewed                        | `Credentials.fromToken(token)`            |
+| Credential                 | Environment                                                                               | In code                                                                 |
+| -------------------------- | ----------------------------------------------------------------------------------------- | ----------------------------------------------------------------------- |
+| Certificate                | `PERMGUARD_CREDENTIAL_CERT`, `PERMGUARD_CREDENTIAL_KEY`, and `PERMGUARD_CREDENTIAL_CHAIN` | `Credential.fromFiles(cert, key)`, `fromFiles(cert, key, chain)`        |
+| SPIFFE                     | `PERMGUARD_CREDENTIAL_SPIFFE_SOCKET`, and `PERMGUARD_CREDENTIAL_SPIFFE_ID`                | `Credential.fromSpiffe(socket)`, `fromSpiffe(socket, spiffeId)`         |
+| JWT of an `oidc` source    | `PERMGUARD_CREDENTIAL_JWT_FILE`                                                           | `Credential.fromJwtFile(path)`, `fromJwtProvider(provider)`             |
+| Token given, never renewed | none: given by the caller with the key it is bound to                                     | `Credential.fromToken(token, keyPair)`, `fromToken(token, certificate)` |
 
-`Credentials.fromEnv()` takes the one credential the environment names, and refuses none or two with the code `usage`.
-These are the only variables the SDK reads, the same in every Permguard SDK: a SPIFFE ID is named in code, `Credentials.fromSpiffe(socket, id)`, when the socket gives more than one SVID.
-A secret key file or a private key is read only as the Permguard CLI reads its secret key file: the reader's own file, named, not linked to, that nobody else may read (`chmod 600`), or a file root owns that its group may only read (`chmod 440`), as an orchestrator mounts a secret; any other is refused, and the refusal says which `chmod` to run.
+`Credential.fromEnv()` takes the one credential the environment names, and refuses none, or more than one, with the code `usage`, naming the variables.
+These are the variables a Host and the Permguard CLI read for theirs, the same in every Permguard SDK; `SPIFFE_ENDPOINT_SOCKET` alone is no credential.
+`PERMGUARD_CREDENTIAL_CHAIN` names the intermediates when the certificate chains to its Identity Source's CA through some, and `PERMGUARD_CREDENTIAL_SPIFFE_ID` the SVID to take when the Workload API gives more than one.
+
+A certificate is PEM, its chain after it or in the chain file, and its one URI SAN is the identifier it proves, such as `permguard://acme.com/global/eu-west-1/application/orders`; its key is PEM, PKCS#8 for EC P-256, P-384, Ed25519 and RSA, PKCS#1 for RSA.
+An X.509-SVID is read from the SPIFFE Workload API at `unix:///…` on Linux, or `tcp://host:port`, and fetched again at half its validity.
+A JWT file holds one JWT of an `oidc` Identity Source, read again for each token, as its issuer's agent keeps it fresh; a provider is a `Supplier<String>` of the application, asked for each token.
+The JWT is presented at the token endpoint as a client assertion (RFC 7523) with a DPoP proof of a key the credential makes once, in memory; a JWT is spent there, and one already used is refused `invalid_client`, to be replaced.
+A given token is an access token (`typ` `at+jwt`) with an `exp`: a `DPoP` one with the key pair of its `cnf.jkt`, or a certificate-bound one with the `Credential.Certificate` of its `cnf.x5t#S256`; it must be for the `resource`, and it is refused before anything is sent when it is not, or once it has expired.
+A private key or a JWT file is read only as the Permguard CLI reads its credential's files: the reader's own file, named, not linked to, that nobody else may read (`chmod 600`), or a file root owns that its group may only read (`chmod 440`), as an orchestrator mounts a secret; any other is refused, and the refusal says which `chmod` to run.
 On Windows the owner-only rule is the file's access list: the Java and .NET SDKs refuse a file whose access list lets anybody but its owner, SYSTEM and the Administrators read it; the Go, Node, Python and Rust SDKs, whose standard libraries read no access list, do not check it there, and the deployment keeps the file its owner's.
-A given token is an access key's bearer for one data plane: it must be an access token (`typ` `at+jwt`) without `cnf`, whose `aud` is the `resource`, which is required with it; any other is refused before anything is sent.
-An access key file is the one `permguard authority keys create` writes, with its `access_key:` and `secret_key:` lines.
-A certificate is PEM, its chain after it, and its one URI SAN is the client's identifier, such as `permguard://acme.com/global/eu-west-1/application/orders`; its key is PEM, PKCS#8 for EC P-256, P-384, Ed25519 and RSA, PKCS#1 for RSA.
-An X.509-SVID is read from the SPIFFE Workload API at `unix:///…` on Linux, or `tcp://host:port`, and fetched again at half its validity; `id` names the SVID to take when the socket gives more than one.
 Every file is read again when it changes.
 
 The token takes the profile of the listener, learnt from the TLS handshake:
 
-| Credential        | Listener in TLS                                              | Listener in mutual TLS                                    |
-| ----------------- | ------------------------------------------------------------ | --------------------------------------------------------- |
-| Certificate, SVID | `authorization: DPoP` and a `dpop` proof signed with its key | `authorization: Bearer`, the same certificate on the wire |
-| Access key, token | `authorization: Bearer`                                      | refused `tls_client_certificate_required`                 |
+| Credential                      | Listener in TLS                                                    | Listener in mutual TLS                                    |
+| ------------------------------- | ------------------------------------------------------------------ | --------------------------------------------------------- |
+| Certificate, SVID               | `authorization: DPoP` and a `dpop` proof signed with its key       | `authorization: Bearer`, the same certificate on the wire |
+| JWT, a `DPoP` token given       | `authorization: DPoP` and a `dpop` proof signed with its proof key | refused `tls_client_certificate_required`                 |
+| A certificate-bound token given | refused `usage`: a TLS listener cannot check the certificate       | `authorization: Bearer`, the certificate on the wire      |
 
+A credential without a certificate is refused toward a listener that asks for one before anything is sent.
 A DPoP proof carries the nonce its connection's replica gave: refused `use_dpop_nonce`, the call is signed again with the new nonce and sent once more on the same connection, and a second refusal is the answer.
 Its proofs follow Permguard's DPoP vectors: an EC P-256 or P-384 key signs `ES256` or `ES384`, an Ed25519 key `EdDSA`, an RSA key `PS256`.
 Over HTTP the client speaks HTTP/2, one connection to the data plane that every call shares; the JDK tells no client which connection a request took, so a connection it replaced costs one retry.
-A token is held only when it is the one asked: of the profile asked, bound to the key or the certificate shown, for the `resource`, from the issuer the Platform Plane publishes; any other is refused `unauthenticated` and never sent.
-A new certificate or SVID is a new token and a new connection; an attestation past its `notAfter` gets no new token, and the token held serves until it ends, as it does while the Authority Plane cannot give another.
+A token is sent only when it is the one asked: of the scheme asked, bound to the proof key or the certificate shown, not expired; from the Authority Plane, also for the `resource` and from the issuer the Platform Plane publishes; any other is refused `unauthenticated` and never sent.
+A new certificate or SVID is a new token and a new connection; a certificate past its `notAfter` gets no new token, and the token held serves until it ends, as it does while the credential cannot give another.
+
+### Your own credential
+
+`Credential` is an interface: a package outside the SDK implements it for a credential of its own, such as a cloud's identity or an Authority Plane of another product, with no change to the SDK.
+The client asks it three questions:
+
+| Method                | Answers                                                                                                                    |
+| --------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `certificate()`       | the `Credential.Certificate`, its chain and key, to show on every handshake, asked before each connection; `null` for none |
+| `proofKey()`          | the `ProofKey` DPoP proofs are signed with: `ProofKey.of(privateKey, publicKey)`, or `ProofKey.generate()`                 |
+| `token(TokenRequest)` | a `Token` for `request.resource()`, bound as `request.binding()` asks: `CERTIFICATE`, `cnf.x5t#S256`; `DPOP`, `cnf.jkt`    |
+
+`request.endpoint()` is the Permguard Authority Plane's token endpoint, which the SDK gives: `exchangeCertificate()` presents `certificate()` (`tls_client_auth`), and `exchangeAssertion(jwt)` presents a JWT as a client assertion with a proof of `proofKey()`.
+An extension that gets its JWT its own way reuses it, and one whose tokens come from elsewhere ignores it:
+
+```java
+import com.permguard.Credential;
+import com.permguard.ProofKey;
+import com.permguard.Token;
+import com.permguard.TokenRequest;
+import java.util.function.Supplier;
+
+/** A JWT the platform the application runs on issues it, exchanged at the Permguard Authority Plane. */
+public final class PlatformIdentity implements Credential {
+    private final ProofKey key = ProofKey.generate();
+    private final Supplier<String> platformJwt;
+
+    public PlatformIdentity(Supplier<String> platformJwt) {
+        this.platformJwt = platformJwt;
+    }
+
+    @Override
+    public Certificate certificate() {
+        return null; // no certificate: TLS listeners only
+    }
+
+    @Override
+    public ProofKey proofKey() {
+        return key;
+    }
+
+    @Override
+    public Token token(TokenRequest request) {
+        return request.endpoint().exchangeAssertion(platformJwt.get());
+    }
+}
+```
+
+The client sends what `token` returns only when it is bound as asked: a `Token` of type `DPOP` whose `bound` is `proofKey().jkt()`, or of type `BEARER` whose `bound` is the certificate's `x5t#S256`.
 
 The development configurations Permguard ships grant `decision.evaluate` to every caller on their plaintext listener, so the quick start needs no credential.
-See the [Authority Plane](https://docs.permguard.com/how-it-works/authority-plane) for identities, rights and access keys.
+See the [Authority Plane](https://docs.permguard.com/how-it-works/authority-plane) for identities, Identity Sources and permissions.
 
 ## Identifiers, references and selectors
 
@@ -256,6 +310,7 @@ boolean covered = selector.covers(Resource.parse(
 ```
 
 Below the tenant, a Control or Data Plane's resource sits in the resource profile `profile/native`, the only one: another profile, none where a zone follows, or `profile/*` is refused, never read as `native`.
+A principal is `identity`, a person, or `workload`, a tenant's automation: `permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/workload/billing`; any other principal is refused.
 The SDK reads the shared vectors of Permguard's contracts, `identifiers.json`, `selectors.json` and `dpop.json`, in its tests.
 
 ## Compatibility
@@ -264,7 +319,7 @@ This major version implements `permguard.api.pdp.native.v1`.
 Compatibility is tied to that versioned interface, not to a server minor version.
 
 The contract this release carries is the one of the Permguard [PERMGUARD_CONTRACT](PERMGUARD_CONTRACT) names, a release tag or, until the iteration's release, a commit: its `pdp.proto`, in `sdk/src/main/proto`, its shared vectors of identifiers, selectors and DPoP proofs, in `sdk/src/test/resources/vectors`, and its registry of stable codes, in `sdk/src/test/resources/contracts`.
-CI fails when a copy differs from it, and runs the end-to-end tests against that Permguard's data plane over HTTP and gRPC, on TLS and mutual TLS, with a certificate and with an access key.
+CI fails when a copy differs from it, and runs the end-to-end tests against that Permguard's data plane over HTTP and gRPC, on TLS and mutual TLS, with a person's and a workload's certificate.
 An answer that does not read as the contract's, the data plane's, the Platform Plane's document or the Authority Plane's token answer, is refused `malformed_response`, class `unavailable`.
 It covers the decision interface: a request may ask for a signed response with `requestNonce`, and the answer carries the plane's `attestation()` and each decision's `context().evidence()`; the discovery document carries the version, lifecycle, limits and response signing.
 The temporal interface, `permguard.api.pdp.temporal.v1alpha1`, is not covered by this SDK.
@@ -286,11 +341,11 @@ The example in `example/` asks a data plane one question, built on the SDK of th
 scripts/run-example.sh grpc://localhost:7443
 ```
 
-With `PERMGUARD_DATA_PLANE`, the data plane's identifier, it signs in with the credential the environment names, and `PERMGUARD_TLS_CA_FILE` names the certificates the servers are trusted under.
+With `PERMGUARD_DATA_PLANE`, the data plane's identifier, it proves itself with the credential the environment names, and `PERMGUARD_TLS_CA_FILE` names the certificates the servers are trusted under.
 
 Maven generates the protobuf and gRPC sources from the checked-in native v1 contract at every build.
 `sdk/src/main/proto/permguard/data/v1/pdp.proto` is the canonical contract of the Permguard `PERMGUARD_CONTRACT` names, with the Java options added; `bash scripts/check-contract.sh` checks it and the shared vectors.
-`scripts/e2e-server.sh` runs that Permguard, from `PERMGUARD_BIN`, its release or its source, with a ledger and a service account the end-to-end test asks:
+`scripts/e2e-server.sh` runs that Permguard, from `PERMGUARD_BIN`, its release or its source, with a ledger and a workload, `…/tenants/application/workload/sdk`, its certificate signed by the development CA, the end-to-end test asks; it sets them up with the CLI's `permguard authority identities` commands:
 
 ```bash
 scripts/e2e-server.sh prepare /tmp/permguard

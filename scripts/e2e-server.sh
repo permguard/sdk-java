@@ -11,8 +11,9 @@
 #   scripts/e2e-server.sh serve <dir>     the server, in the foreground
 #   scripts/e2e-server.sh setup <dir>     once it answers: a ledger `e2e/policies` of the tenant
 #                                         `application` that permits `User:alice` to `read` and nothing
-#                                         else, the service account `sdk` of that tenant whose rights
-#                                         give `evaluator` on the data plane, and `<dir>/e2e.env`, the
+#                                         else, the workload `sdk` of that tenant, proved by a certificate
+#                                         of the development CA (the Identity Source `local`) and given
+#                                         `evaluator` on every data plane, and `<dir>/e2e.env`, the
 #                                         variables DataPlaneE2E reads
 #
 # The binaries come from PERMGUARD_BIN when it names a directory holding `permguard-all-in-one` and
@@ -64,21 +65,21 @@ path, offset = sys.argv[1], int(sys.argv[2])
 text = open(path).read()
 # The data plane on TLS: HTTP asks no client certificate, gRPC on a port of its own asks one.
 # The control plane on TLS too, where the CLI's administrator and developer send their tokens.
-# Each serves its own attestation, which the CLI and a client expecting the identifier prove by its
+# Each serves its own credential, which the CLI and a client expecting the identifier prove by its
 # URI SAN.
 listeners = {
     "controlPlane": ("6443", "6443", "", "control-plane"),
-    "dataPlane": ("7443", "7444", "\n        client_auth: attestation", "data-plane"),
+    "dataPlane": ("7443", "7444", "\n        client_auth: credential", "data-plane"),
 }
-for section, (http, grpc, grpc_auth, attestation) in listeners.items():
+for section, (http, grpc, grpc_auth, credential) in listeners.items():
     plain = (f"{section}:\n  public:\n    http:\n      enabled: true\n      addr: 127.0.0.1:{http}\n"
              f"    grpc:\n      enabled: true\n      addr: 127.0.0.1:{http}\n")
     secure = (f"{section}:\n  public:\n    http:\n      enabled: true\n      addr: 127.0.0.1:{http}\n"
               f"      public_url: \"https://localhost:{http}\"\n"
-              f"      tls:\n        cert: tls/{attestation}.pem\n        key: tls/{attestation}.key\n"
+              f"      tls:\n        cert: tls/{credential}.pem\n        key: tls/{credential}.key\n"
               f"    grpc:\n      enabled: true\n      addr: 127.0.0.1:{grpc}\n"
               f"      public_url: \"https://localhost:{grpc}\"\n"
-              f"      tls:\n        cert: tls/{attestation}.pem\n        key: tls/{attestation}.key{grpc_auth}\n")
+              f"      tls:\n        cert: tls/{credential}.pem\n        key: tls/{credential}.key{grpc_auth}\n")
     if plain not in text:
         sys.exit(f"config.local.yml no longer has the {section} listeners this script rewrites")
     text = text.replace(plain, secure)
@@ -97,7 +98,7 @@ export HOME="$work/home" PERMGUARD_CONFIG="$work/home/cli.yml"
 export PERMGUARD_PLATFORM_ENDPOINT="https://localhost:$(port 11443)" PERMGUARD_PLATFORM="$id/platform-plane"
 export PERMGUARD_CONTROL_PLANE="$id/control-plane/local" PERMGUARD_CONTROL_PLANE_ENDPOINT="https://localhost:$(port 6443)"
 pg() { "$work/bin/permguard" --platform-anchor "$tls/ca.pem" --tls-ca-file "$tls/ca.pem" "$@" < /dev/null; }
-as() { local who="$1"; shift; pg --tls-cert-file "$tls/$who.pem" --tls-key-file "$tls/$who.key" "$@"; }
+as() { local who="$1"; shift; pg --credential-cert "$tls/$who.pem" --credential-key "$tls/$who.key" "$@"; }
 
 for _ in $(seq 1 180); do
   if [[ -f "$tls/ca.pem" ]] \
@@ -110,9 +111,9 @@ for _ in $(seq 1 180); do
 done
 
 # The administrator creates the zone, the developer the ledger and its policies, as the specification's
-# development people do (What goes away); the administrator gives the service account `sdk` its rights.
-as administrator authority rights set "$id/authority-plane/tenants/administration/identity/administrator" \
-  --resource "$id/control-plane/local" --scope "zone-manager@plane/control/*" > /dev/null
+# development people do (What goes away); the administrator makes the workload `sdk` and its permission.
+as administrator authority identities permissions attach administrator --tenant administration \
+  --resource "$id/control-plane/local" --permission "zone-manager@plane/control/*" > /dev/null
 rm -rf "$work/home/.permguard/cli/tokens" "$work/home/tokens"
 as administrator zones create e2e > /dev/null
 as developer ledgers create policies --zone e2e > /dev/null
@@ -136,10 +137,21 @@ CEDAR
     --accept-identity "$identity" > /dev/null
   as developer apply -m "e2e policies" > /dev/null
 )
-as administrator authority service-accounts create sdk --tenant application > /dev/null
-as administrator authority keys create sdk --tenant application --secret-out "$work/sdk.key" > /dev/null
-as administrator authority rights set "$id/authority-plane/tenants/application/service-account/sdk" \
-  --resource "$id/data-plane/" --scope "evaluator@plane/data/tenant/application/profile/native/*" > /dev/null
+# The workload's certificate, signed by the development CA the Identity Source `local` holds: its one
+# SAN URI the workload's Permguard ID, its key P-256 PKCS#8 and its owner's alone.
+workload="$id/authority-plane/tenants/application/workload/sdk"
+(
+  umask 077
+  openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$work/sdk.key" 2> /dev/null
+)
+openssl req -new -key "$work/sdk.key" -subj "/CN=sdk" -out "$work/sdk.csr" 2> /dev/null
+printf 'subjectAltName=URI:%s\nbasicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=clientAuth\n' \
+  "$workload" > "$work/sdk.ext"
+openssl x509 -req -in "$work/sdk.csr" -CA "$tls/ca.pem" -CAkey "$tls/ca.key" -CAcreateserial -days 1 \
+  -extfile "$work/sdk.ext" -out "$work/sdk.pem" 2> /dev/null
+as administrator authority identities create sdk --tenant application --source local --subject "$workload" > /dev/null
+as administrator authority identities permissions attach sdk --tenant application \
+  --resource "$id/data-plane/" --permission "evaluator@plane/data/tenant/application/profile/native/*" > /dev/null
 
 cat > "$work/e2e.env" <<ENV
 E2E_CA=$tls/ca.pem
@@ -149,7 +161,8 @@ E2E_HTTPS=https://localhost:$(port 7443)
 E2E_GRPCS_MTLS=grpcs://localhost:$(port 7444)
 E2E_CERT=$tls/developer.pem
 E2E_KEY=$tls/developer.key
-E2E_KEY_FILE=$work/sdk.key
+E2E_WORKLOAD_CERT=$work/sdk.pem
+E2E_WORKLOAD_KEY=$work/sdk.key
 ENV
 
 # Served once the data plane mirrored the ledger: alice's read is permitted.

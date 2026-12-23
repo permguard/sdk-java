@@ -23,39 +23,65 @@ import java.time.Duration;
 import java.util.concurrent.TimeUnit;
 
 /**
- * The SPIFFE Workload API, read for an X.509-SVID: {@code SpiffeWorkloadAPI/FetchX509SVID} with the
+ * The built-in SPIFFE credential: the SPIFFE Workload API, read for an X.509-SVID: {@code SpiffeWorkloadAPI/FetchX509SVID} with the
  * {@code workload.spiffe.io: true} metadata, over {@code unix://} and an absolute path (Linux) or
  * {@code tcp://} and an address with its port. The first message of the stream holds every SVID the
  * workload is entitled to; the SDK takes the one its SPIFFE ID names, or the only one. An SVID is
  * held until half its validity has passed, as SPIRE rotates it, then read anew: a new SVID is a new
- * attestation, so a new token and a new connection. Only the X.509-SVID is read: a JWT-SVID is a
- * bearer, refused for workloads.
+ * certificate, so a new token and a new connection. Its token is exchanged at the token endpoint by
+ * the SVID itself ({@code tls_client_auth}). Only the X.509-SVID is read: a JWT-SVID is a bearer,
+ * refused for workloads.
  */
-final class WorkloadApi implements Attestation.Source {
+final class WorkloadApi implements Credential {
+    /** How long a read of the Workload API may take. */
+    static final Duration TIMEOUT = Duration.ofSeconds(10);
     private static final Metadata.Key<String> SECURITY_HEADER =
             Metadata.Key.of("workload.spiffe.io", Metadata.ASCII_STRING_MARSHALLER);
 
     private final String socket;
     private final String spiffeId;
     private final Duration timeout;
-    private Attestation held;
+    private Certificate held;
+    private ProofKey proofKey;
 
     WorkloadApi(String socket, String spiffeId, Duration timeout) {
-        this.socket = socket;
+        this.socket = java.util.Objects.requireNonNull(socket, "socket");
+        if (spiffeId != null && !spiffeId.startsWith("spiffe://")) {
+            throw Refusal.usage("a SPIFFE ID starts with spiffe://");
+        }
         this.spiffeId = spiffeId;
         this.timeout = timeout;
     }
 
     @Override
-    public synchronized Attestation current() {
+    public synchronized Certificate certificate() {
         long now = System.currentTimeMillis() / 1000;
-        if (held != null && now < held.notBefore + (held.notAfter - held.notBefore) / 2) return held;
-        Attestation fetched = fetch();
-        held = fetched.same(held) ? held : fetched;
+        if (held != null && now < held.notBefore() + (held.notAfter() - held.notBefore()) / 2) return held;
+        Certificate fetched = fetch();
+        if (!fetched.same(held)) {
+            proofKey = ProofKey.of(fetched.key(), fetched.leaf().getPublicKey());
+            held = fetched;
+        }
         return held;
     }
 
-    private Attestation fetch() {
+    @Override
+    public synchronized ProofKey proofKey() {
+        certificate();
+        return proofKey;
+    }
+
+    @Override
+    public Token token(TokenRequest request) {
+        return request.endpoint().exchangeCertificate();
+    }
+
+    @Override
+    public String toString() {
+        return "Credential[SPIFFE " + socket + (spiffeId == null ? "" : ", " + spiffeId) + "]";
+    }
+
+    private Certificate fetch() {
         var events = socket.startsWith("unix:") && Epoll.isAvailable() ? new EpollEventLoopGroup(1) : null;
         ManagedChannel channel = channel(socket, events);
         var metadata = new Metadata();
@@ -79,12 +105,12 @@ final class WorkloadApi implements Attestation.Source {
         }
     }
 
-    private Attestation choose(java.util.List<X509SVID> svids) {
+    private Certificate choose(java.util.List<X509SVID> svids) {
         X509SVID chosen = null;
         if (spiffeId == null) {
             if (svids.size() != 1) {
                 throw Refusal.usage("the Workload API at " + socket + " gives " + svids.size()
-                        + " SVIDs: name the one to use with Credentials.fromSpiffe(socket, spiffeId)");
+                        + " SVIDs: name the one to use with " + SPIFFE_ID + " or Credential.fromSpiffe(socket, spiffeId)");
             }
             chosen = svids.get(0);
         } else {
@@ -93,15 +119,15 @@ final class WorkloadApi implements Attestation.Source {
             }
             if (chosen == null) throw Refusal.unauthenticated("the Workload API at " + socket + " gives no SVID " + spiffeId);
         }
-        var chain = Attestation.certificates(chosen.getX509Svid().toByteArray());
-        if (chain.length == 0) throw Refusal.unauthenticated("the SVID " + chosen.getSpiffeId() + " holds no certificate");
-        var key = Attestation.privateKeyDer(chosen.getX509SvidKey().toByteArray(), chain[0]);
-        var attestation = Attestation.of(chain, key, "spiffe://");
-        if (!attestation.clientId.equals(chosen.getSpiffeId())) {
-            throw Refusal.unauthenticated("the SVID's certificate names " + attestation.clientId + ", not "
+        var chain = Pem.certificates(chosen.getX509Svid().toByteArray());
+        if (chain.isEmpty()) throw Refusal.unauthenticated("the SVID " + chosen.getSpiffeId() + " holds no certificate");
+        var key = Pem.privateKeyDer(chosen.getX509SvidKey().toByteArray(), chain.get(0));
+        var svid = CertificateFiles.proving(new Certificate(chain, key), "spiffe://");
+        if (!svid.uri().equals(chosen.getSpiffeId())) {
+            throw Refusal.unauthenticated("the SVID's certificate names " + svid.uri() + ", not "
                     + chosen.getSpiffeId());
         }
-        return attestation;
+        return svid;
     }
 
     /** A channel to the Workload API at {@code socket}, a {@code unix://} one on {@code events}. */
