@@ -48,13 +48,21 @@ final class Platform {
     }
 
     Platform(URI endpoint, X509TrustManager trust, Duration timeout, Duration refresh) {
-        if (!"https".equals(endpoint.getScheme()) || endpoint.getHost() == null) {
-            throw Refusal.usage("the Platform Plane's endpoint is https://<host>[:<port>], not " + endpoint);
+        String path = endpoint.getRawPath();
+        if (!"https".equals(endpoint.getScheme()) || endpoint.getHost() == null || !(path == null || path.isEmpty() || path.equals("/"))
+                || endpoint.getRawQuery() != null || endpoint.getRawFragment() != null || endpoint.getRawUserInfo() != null) {
+            throw Refusal.usage(notAnAddress(endpoint.toString()));
         }
         this.endpoint = endpoint;
         this.client = Tls.http(Tls.context(trust, null, new java.util.concurrent.atomic.AtomicBoolean()));
         this.timeout = timeout;
         this.refresh = refresh;
+    }
+
+    /** Why {@code endpoint} is not the Platform Plane's address, in the words of every Permguard SDK. */
+    static String notAnAddress(String endpoint) {
+        return "the Platform Plane's endpoint is an https:// address with no path, query, fragment or user: not \""
+                + endpoint + "\"";
     }
 
     /** The document held, read again once it is older than {@link #REFRESH}. */

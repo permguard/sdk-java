@@ -12,6 +12,7 @@ import static com.permguard.Credential.SPIFFE_SOCKET;
 
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -30,28 +31,33 @@ final class Environment {
         String spiffeId = named(env, SPIFFE_ID);
         String jwt = named(env, JWT_FILE);
         var found = new ArrayList<String>();
-        if (cert != null || key != null || chain != null) found.add(CERT + " and " + KEY);
+        if (cert != null || key != null || chain != null) found.add(CERT);
         if (socket != null || spiffeId != null) found.add(SPIFFE_SOCKET);
         if (jwt != null) found.add(JWT_FILE);
         if (found.isEmpty()) {
-            throw Refusal.usage("the environment names no credential: " + CERT + " with " + KEY + " (and " + CHAIN
-                    + "), " + SPIFFE_SOCKET + " (and " + SPIFFE_ID + "), or " + JWT_FILE
-                    + "; SPIFFE_ENDPOINT_SOCKET alone is none");
+            throw Refusal.usage("the environment names no credential: a certificate, " + CERT + " and " + KEY + " ("
+                    + CHAIN + " for its intermediates); an SVID, " + SPIFFE_SOCKET + " (" + SPIFFE_ID
+                    + " when it gives several); or a JWT, " + JWT_FILE + ". " + Credential.SPIFFE_ENDPOINT_SOCKET
+                    + " alone names none");
         }
         if (found.size() > 1) {
-            throw Refusal.usage("the environment names more than one credential, " + String.join(", ", found)
-                    + ": a client proves itself with one");
+            var set = new ArrayList<String>();
+            for (String name : List.of(CERT, KEY, CHAIN, SPIFFE_SOCKET, SPIFFE_ID, JWT_FILE)) {
+                if (named(env, name) != null) set.add(name);
+            }
+            throw Refusal.usage("the environment names more than one credential (" + String.join(", ", set)
+                    + "): a client has one");
         }
         if (jwt != null) return Credential.fromJwtFile(Path.of(jwt));
         if (socket != null || spiffeId != null) {
             if (socket == null) {
-                throw Refusal.usage(SPIFFE_ID + " names an SVID of the Workload API " + SPIFFE_SOCKET
-                        + " names, and it names none");
+                throw Refusal.usage("an SVID is read from the Workload API " + SPIFFE_SOCKET + " names: " + SPIFFE_ID
+                        + " alone names none");
             }
-            return spiffeId == null ? Credential.fromSpiffe(socket) : Credential.fromSpiffe(socket, spiffeId);
+            return Credential.fromSpiffe(socket, spiffeId);
         }
         if (cert == null || key == null) {
-            throw Refusal.usage("a certificate is named with its key: " + CERT + " and " + KEY);
+            throw Refusal.usage("a certificate is named by both " + CERT + " and " + KEY);
         }
         return chain == null ? Credential.fromFiles(Path.of(cert), Path.of(key))
                 : Credential.fromFiles(Path.of(cert), Path.of(key), Path.of(chain));

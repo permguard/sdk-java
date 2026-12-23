@@ -5,7 +5,7 @@ package com.permguard;
 
 import java.net.URI;
 import java.time.Duration;
-import java.util.EnumMap;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -30,11 +30,12 @@ import javax.net.ssl.X509TrustManager;
  *       <td>refused {@code tls_client_certificate_required} before anything is sent</td></tr>
  * </table>
  *
- * <p>A token is held per binding while a third of its lifetime is left, then asked again; it is sent
- * only when it is of the scheme asked, bound to the key or the certificate asked, and not expired, and
- * never past the certificate's {@code notAfter}. Once that has passed no new token is asked, and the one
- * held serves until it ends, as it does while the credential cannot give another. A new certificate is a
- * new connection and a new token. Nothing here prints or logs a token.
+ * <p>A token is held per binding, digest of the certificate shown and thumbprint it is bound to, while a
+ * third of its lifetime is left, then asked again; it is sent only when it is of the scheme asked, bound
+ * to the key or the certificate asked, and not expired, and never past the certificate's
+ * {@code notAfter}, after which no new token is asked ({@code usage}). While the Authority Plane cannot
+ * answer (a refusal of class {@code unavailable}) the one held serves until it ends; any other failure
+ * drops it. A new certificate is a new connection and a new token. Nothing here prints or logs a token.
  */
 final class Session {
     /** The TLS a connection to the data plane shows, the certificate it shows, and the profile its listener runs. */
@@ -56,7 +57,8 @@ final class Session {
     private final Platform platform;
     private final Duration timeout;
     private final AtomicReference<String> authorityNonce = new AtomicReference<>();
-    private final Map<TokenRequest.Binding, Held> held = new EnumMap<>(TokenRequest.Binding.class);
+    /** By binding, the digest of the certificate shown and the thumbprint the token is bound to. */
+    private final Map<String, Held> held = new HashMap<>();
 
     private Wire wire;
 
@@ -117,36 +119,42 @@ final class Session {
     private Token token(Wire wire) {
         long now = System.currentTimeMillis() / 1000;
         var binding = wire.listener() == Tls.Listener.MTLS ? TokenRequest.Binding.CERTIFICATE : TokenRequest.Binding.DPOP;
-        Held kept = held.get(binding);
-        if (kept != null && kept.serves(now)) return kept.token();
         Credential.Certificate shown = wire.shown();
+        String bound = binding == TokenRequest.Binding.DPOP ? credential.proofKey().jkt() : shown.x5t();
+        String key = binding + " " + (shown == null ? "" : shown.x5t()) + " " + bound;
+        Held kept = held.get(key);
+        if (kept != null && kept.serves(now)) return kept.token();
         try {
             if (shown != null && shown.notAfter() <= now) {
-                throw Refusal.unauthenticated("the credential's certificate expired at "
-                        + java.time.Instant.ofEpochSecond(shown.notAfter()) + ": no new token is asked with it");
+                throw Refusal.usage("the certificate of " + shown.named() + " expired at "
+                        + java.time.Instant.ofEpochSecond(shown.notAfter())
+                        + ": no new token is asked with it; renew the certificate");
             }
             var endpoint = new TokenEndpoint(platform, trust, timeout, resource, binding, credential, authorityNonce);
             Token token = credential.token(new TokenRequest(resource, binding, endpoint));
-            long expiresAt = checked(token, binding, shown, now);
+            long expiresAt = checked(token, binding, bound, now);
             long endsAt = shown == null ? expiresAt : Math.min(expiresAt, shown.notAfter());
-            held.put(binding, new Held(token, endsAt, (expiresAt - now) / 3));
+            held.put(key, new Held(token, endsAt, (expiresAt - now) / 3));
             return token;
         } catch (RuntimeException failure) {
-            // Renewed ahead: until it ends, the token held still serves.
-            if (kept != null && kept.valid(now)) return kept.token();
+            // While the Authority Plane cannot answer, the token held serves until it ends; a refusal drops it.
+            if (failure instanceof Refusal refusal && Refusal.UNAVAILABLE.equals(refusal.errorClass())
+                    && kept != null && kept.valid(now)) {
+                return kept.token();
+            }
+            held.remove(key);
             throw failure;
         }
     }
 
     /** When {@code token} expires, once it is checked to be bound as {@code binding} asks and not expired. */
-    private long checked(Token token, TokenRequest.Binding binding, Credential.Certificate shown, long now) {
+    private long checked(Token token, TokenRequest.Binding binding, String bound, long now) {
         if (token == null) throw Refusal.unauthenticated("the credential gave no token");
         var type = binding == TokenRequest.Binding.DPOP ? Token.Type.DPOP : Token.Type.BEARER;
         if (token.type() != type) {
             throw Refusal.unauthenticated("the credential gave a " + token.type().scheme() + " token where a "
                     + type.scheme() + " one was asked");
         }
-        String bound = binding == TokenRequest.Binding.DPOP ? credential.proofKey().jkt() : shown.x5t();
         if (!bound.equals(token.bound())) {
             throw Refusal.unauthenticated("the credential gave a token bound to another confirmation than the one asked");
         }

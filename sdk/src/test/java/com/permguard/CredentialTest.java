@@ -60,6 +60,12 @@ class CredentialTest {
         return Credential.fromFiles(files[0], files[1]);
     }
 
+    /** A request a credential is asked directly, with an endpoint that names no Platform Plane. */
+    private static TokenRequest request(String resource, TokenRequest.Binding binding) {
+        return new TokenRequest(resource, binding, new TokenEndpoint(null, null, java.time.Duration.ofSeconds(1),
+                resource, binding, null, new java.util.concurrent.atomic.AtomicReference<>()));
+    }
+
     /** A file holding {@code jwt}, readable by its owner alone. */
     private Path jwtFile(String jwt) throws Exception {
         Path file = directory.resolve("billing.jwt");
@@ -189,10 +195,36 @@ class CredentialTest {
             assertEquals(1, authority.asks.size());
             Thread.sleep(4_200);
             authority.down = true;
-            assertTrue(client.evaluate(ASK).decision(), "renewal failed: the held token serves");
+            for (int status : new int[] {500, 503}) {
+                authority.downStatus = status;
+                assertTrue(client.evaluate(ASK).decision(), status + ": renewal failed, the held token serves");
+            }
             authority.down = false;
             assertTrue(client.evaluate(ASK).decision());
             assertEquals(2, authority.asks.size(), "renewed once the Authority Plane answers");
+        }
+    }
+
+    /** D-G6-3: a refusal of the Authority Plane drops the token held, which no longer serves while it is down. */
+    @Test
+    void aRefusalAtTheAuthorityPlaneDropsTheHeldToken() throws Exception {
+        try (var authority = new Fakes.Authority(pki); var plane = new Fakes.HttpPlane(pki, false, List.of());
+                var client = new Client(plane.endpoint, options(authority, certificate("orders", 3600)).build())) {
+            authority.expiresIn = 9;
+            assertTrue(client.evaluate(ASK).decision());
+            int sent = plane.checker.seen.size();
+            Thread.sleep(6_200);
+            authority.refuse = true;
+            var refused = assertThrows(Refusal.class, () -> client.evaluate(ASK));
+            assertEquals("invalid_client", refused.code());
+            assertEquals("authorization", refused.errorClass());
+            assertEquals(sent, plane.checker.seen.size(), "the held token, still valid, is not sent");
+            authority.refuse = false;
+            authority.down = true;
+            var down = assertThrows(Refusal.class, () -> client.evaluate(ASK), "the held token was dropped");
+            assertEquals(Refusal.UNAVAILABLE, down.errorClass());
+            assertEquals(sent, plane.checker.seen.size(), "nothing sent");
+            assertEquals(1, authority.asks.size());
         }
     }
 
@@ -225,7 +257,12 @@ class CredentialTest {
     void anExpiredCertificateGetsNoToken() throws Exception {
         try (var authority = new Fakes.Authority(pki); var plane = new Fakes.HttpPlane(pki, false, List.of());
                 var client = new Client(plane.endpoint, options(authority, certificate("orders", -10)).build())) {
-            assertEquals(Refusal.UNAUTHENTICATED, assertThrows(Refusal.class, () -> client.evaluate(ASK)).code());
+            var refusal = assertThrows(Refusal.class, () -> client.evaluate(ASK));
+            assertEquals(Refusal.USAGE, refusal.code());
+            assertEquals("validation", refusal.errorClass());
+            assertTrue(refusal.getMessage().contains("the certificate of " + ORDERS + " expired at ")
+                    && refusal.getMessage().endsWith(": no new token is asked with it; renew the certificate"),
+                    refusal.getMessage());
             assertTrue(authority.asks.isEmpty());
         }
     }
@@ -288,6 +325,24 @@ class CredentialTest {
         }
     }
 
+    /**
+     * The Platform Plane's document carries `infrastructure.sources`, required at a861fe000, and may carry
+     * members this SDK does not know: both are read past, never refused.
+     */
+    @Test
+    void aPlatformDocumentWithItsInfrastructureIsRead() {
+        String document = "{\"version\":1,\"org\":\"acme.com\",\"partition\":\"global\","
+                + "\"platform\":\"permguard://acme.com/global/eu-west-1/platform-plane\","
+                + "\"infrastructure\":{\"sources\":[{\"name\":\"acme-ca\",\"kind\":\"x509\"},"
+                + "{\"name\":\"mesh\",\"kind\":\"spiffe\"}]},"
+                + "\"authority\":{\"identifier\":\"" + Fakes.AUTHORITY + "\",\"url\":\"https://ap.acme.com:8443\","
+                + "\"issuer\":\"https://ap.acme.com:8443\"},\"audit\":{},\"inventory\":{},\"digest\":\"sha256:00\","
+                + "\"a-later-member\":{\"any\":[1]}}";
+        var read = Platform.parse(document.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        assertEquals(Fakes.AUTHORITY, read.authority().toString());
+        assertEquals("https://ap.acme.com:8443", read.issuer());
+    }
+
     /** A resource of another partition than the Platform Plane's is refused before a token is asked. */
     @Test
     void aResourceOutsideThePlatformsPartitionIsRefused() throws Exception {
@@ -348,6 +403,12 @@ class CredentialTest {
         assertEquals(Refusal.USAGE, assertThrows(Refusal.class, () -> new Client("grpcs://localhost:7443",
                 Client.Options.builder().credential(credential).resource(Fakes.RESOURCE)
                         .platformEndpoint("http://platform").build())).code());
+        // D-G6.s-10: the same words in the six SDKs.
+        var path = assertThrows(Refusal.class, () -> new Client("https://localhost:7443", Client.Options.builder()
+                .credential(credential).resource(Fakes.RESOURCE).platformEndpoint("https://p.acme.com/platform").build()));
+        assertEquals(Refusal.USAGE, path.code());
+        assertEquals("usage: the Platform Plane's endpoint is an https:// address with no path, query, fragment or user: "
+                + "not \"https://p.acme.com/platform\"", path.getMessage());
         assertEquals(Refusal.INVALID_ARGUMENT, assertThrows(Refusal.class, () -> new Client("https://localhost:7443",
                 Client.Options.builder().resource("permguard://acme.com/global/eu-west-1/control-plane/billing").build())).code());
         assertEquals(Refusal.INVALID_ARGUMENT, assertThrows(Refusal.class, () -> new Client("https://localhost:7443",
@@ -546,7 +607,10 @@ class CredentialTest {
             try (var client = new Client(tls.endpoint, options)) {
                 var refusal = assertThrows(Refusal.class, () -> client.evaluate(ASK));
                 assertEquals(Refusal.USAGE, refusal.code());
-                assertTrue(refusal.getMessage().contains("cnf.x5t#S256"), refusal.getMessage());
+                assertEquals("validation", refusal.errorClass());
+                assertEquals("usage: the token given is bound to its certificate (cnf.x5t#S256) and is sent beside it "
+                        + "to listeners with mutual TLS only: this listener asks for no client certificate",
+                        refusal.getMessage());
             }
             assertTrue(tls.checker.seen.isEmpty(), "nothing sent");
         }
@@ -554,9 +618,44 @@ class CredentialTest {
                 accessToken("{\"x5t#S256\":\"another\"}", 600), certificate)).code());
     }
 
+    /**
+     * D-G6-2: a token given names its one Plane by `aud`, a string or an array of one, checked when it is
+     * given; asked, it is refused for another Plane, then toward a listener it does not reach, then expired.
+     */
+    @Test
+    void aGivenTokensAudIsAStringOrAnArrayOfOne() throws Exception {
+        var keys = Pki.keys("EC");
+        String jkt = ProofKey.of(keys.getPrivate(), keys.getPublic()).jkt();
+        long exp = Instant.now().getEpochSecond() + 600;
+        String listed = jwt("{\"typ\":\"at+jwt\"}", "{\"aud\":[\"" + Fakes.RESOURCE + "\"],\"exp\":" + exp
+                + ",\"cnf\":{\"jkt\":\"" + jkt + "\"}}");
+        try (var plane = new Fakes.HttpPlane(pki, false, List.of());
+                var client = new Client(plane.endpoint, Client.Options.builder().resource(Fakes.RESOURCE)
+                        .credential(Credential.fromToken(listed, keys)).caFile(ca).build())) {
+            assertTrue(client.evaluate(ASK).decision());
+            assertEquals(Fakes.RESOURCE, plane.checker.seen.get(0).claims().path("aud").get(0).asText());
+        }
+        for (String aud : List.of("", ",\"aud\":[]", ",\"aud\":[\"" + Fakes.RESOURCE + "\",\"other\"]", ",\"aud\":7")) {
+            String token = jwt("{\"typ\":\"at+jwt\"}", "{\"exp\":" + exp + aud + ",\"cnf\":{\"jkt\":\"" + jkt + "\"}}");
+            var refusal = assertThrows(Refusal.class, () -> Credential.fromToken(token, keys), aud);
+            assertEquals(Refusal.USAGE, refusal.code(), aud);
+            assertEquals("usage: the token given names no `aud`, the one Plane it is for: a string, or an array of one",
+                    refusal.getMessage());
+        }
+        var request = request("permguard://acme.com/global/eu-west-1/data-plane/other", TokenRequest.Binding.DPOP);
+        var elsewhere = assertThrows(Refusal.class, () -> Credential.fromToken(listed, keys).token(request));
+        assertEquals("usage: the token given is not for " + request.resource()
+                + ": its `aud` names another destination", elsewhere.getMessage());
+        var expired = Credential.fromToken(accessToken("{\"jkt\":\"" + jkt + "\"}", -5), keys);
+        var refusal = assertThrows(Refusal.class, () -> expired.token(request(Fakes.RESOURCE, TokenRequest.Binding.DPOP)));
+        assertEquals(Refusal.UNAUTHENTICATED, refusal.code());
+        assertEquals("authorization", refusal.errorClass());
+        assertTrue(refusal.getMessage().endsWith(": a token given is never renewed"), refusal.getMessage());
+    }
+
     /** An extension: a credential of its own, outside the SDK, whose tokens come from a token service of its own. */
     private static final class OwnTokens implements Credential {
-        final ProofKey key = ProofKey.generate();
+        volatile ProofKey key = ProofKey.generate();
         final List<TokenRequest> asked = new ArrayList<>();
         volatile String bound;
 
@@ -641,60 +740,135 @@ class CredentialTest {
      * or half of one is refused, naming the variables; `SPIFFE_ENDPOINT_SOCKET` alone is no credential.
      */
     @Test
-    void theEnvironmentNamesOneCredential() {
-        assertTrue(Environment.credential(Map.of(Credential.CERT, "c", Credential.KEY, "k")) instanceof CertificateFiles);
-        assertTrue(Environment.credential(Map.of(Credential.CERT, "c", Credential.KEY, "k", Credential.CHAIN, "i"))
-                .toString().contains("chain i"));
+    void theEnvironmentNamesOneCredential() throws Exception {
+        Path[] files = pki.credential(directory, "orders", ORDERS, "EC", 3600);
+        String cert = files[0].toString();
+        String key = files[1].toString();
+        String jwt = jwtFile(issuerJwt("env")).toString();
+        assertTrue(Environment.credential(Map.of(Credential.CERT, cert, Credential.KEY, key)) instanceof CertificateFiles);
+        assertTrue(Environment.credential(Map.of(Credential.CERT, cert, Credential.KEY, key, Credential.CHAIN, cert))
+                .toString().contains("chain " + cert));
         assertTrue(Environment.credential(Map.of(Credential.SPIFFE_SOCKET, "unix:///run/spire/agent.sock"))
                 instanceof WorkloadApi);
         assertTrue(Environment.credential(Map.of(Credential.SPIFFE_SOCKET, "unix:///s", Credential.SPIFFE_ID,
                 "spiffe://acme.com/ns/checkout")).toString().contains("spiffe://acme.com/ns/checkout"));
-        assertTrue(Environment.credential(Map.of(Credential.JWT_FILE, "/run/ci/permguard.jwt")) instanceof JwtAssertion);
-        Map<Map<String, String>, List<String>> refused = Map.of(
-                Map.of(), List.of(Credential.CERT, Credential.KEY, Credential.CHAIN, Credential.SPIFFE_SOCKET,
-                        Credential.SPIFFE_ID, Credential.JWT_FILE, "SPIFFE_ENDPOINT_SOCKET alone is none"),
-                Map.of("SPIFFE_ENDPOINT_SOCKET", "unix:///s"), List.of(Credential.SPIFFE_SOCKET),
-                Map.of(Credential.CERT, "c"), List.of(Credential.CERT, Credential.KEY),
-                Map.of(Credential.CHAIN, "i", Credential.KEY, "k"), List.of(Credential.CERT, Credential.KEY),
-                Map.of(Credential.SPIFFE_ID, "spiffe://acme.com/x"), List.of(Credential.SPIFFE_ID, Credential.SPIFFE_SOCKET),
-                Map.of(Credential.JWT_FILE, "j", Credential.SPIFFE_SOCKET, "unix:///s"),
-                        List.of("more than one", Credential.JWT_FILE, Credential.SPIFFE_SOCKET),
-                Map.of(Credential.JWT_FILE, "j", Credential.CERT, "c", Credential.KEY, "k"),
-                        List.of("more than one", Credential.JWT_FILE, Credential.CERT));
-        refused.forEach((env, named) -> {
+        assertTrue(Environment.credential(Map.of(Credential.JWT_FILE, jwt)) instanceof JwtAssertion);
+        String none = "usage: the environment names no credential: a certificate, PERMGUARD_CREDENTIAL_CERT and "
+                + "PERMGUARD_CREDENTIAL_KEY (PERMGUARD_CREDENTIAL_CHAIN for its intermediates); an SVID, "
+                + "PERMGUARD_CREDENTIAL_SPIFFE_SOCKET (PERMGUARD_CREDENTIAL_SPIFFE_ID when it gives several); or a JWT, "
+                + "PERMGUARD_CREDENTIAL_JWT_FILE. SPIFFE_ENDPOINT_SOCKET alone names none";
+        String halfCertificate = "usage: a certificate is named by both PERMGUARD_CREDENTIAL_CERT and PERMGUARD_CREDENTIAL_KEY";
+        Map<Map<String, String>, String> refused = Map.of(
+                Map.of(), none,
+                Map.of(Credential.SPIFFE_ENDPOINT_SOCKET, "unix:///s"), none,
+                Map.of(Credential.CERT, cert), halfCertificate,
+                Map.of(Credential.CHAIN, cert, Credential.KEY, key), halfCertificate,
+                Map.of(Credential.SPIFFE_ID, "spiffe://acme.com/x"), "usage: an SVID is read from the Workload API "
+                        + "PERMGUARD_CREDENTIAL_SPIFFE_SOCKET names: PERMGUARD_CREDENTIAL_SPIFFE_ID alone names none",
+                Map.of(Credential.JWT_FILE, jwt, Credential.SPIFFE_SOCKET, "unix:///s"), "usage: the environment names "
+                        + "more than one credential (PERMGUARD_CREDENTIAL_SPIFFE_SOCKET, PERMGUARD_CREDENTIAL_JWT_FILE): "
+                        + "a client has one",
+                Map.of(Credential.JWT_FILE, jwt, Credential.KEY, key), "usage: the environment names more than one "
+                        + "credential (PERMGUARD_CREDENTIAL_KEY, PERMGUARD_CREDENTIAL_JWT_FILE): a client has one");
+        refused.forEach((env, message) -> {
             var refusal = assertThrows(Refusal.class, () -> Environment.credential(env), env.toString());
             assertEquals(Refusal.USAGE, refusal.code(), env.toString());
-            for (String name : named) assertTrue(refusal.getMessage().contains(name), refusal.getMessage());
+            assertEquals("validation", refusal.errorClass(), env.toString());
+            assertEquals(message, refusal.getMessage(), env.toString());
         });
     }
 
-    /** SEC-015: a private key or a JWT file others may read is refused, as the CLI refuses it. */
+    /** SEC-015: a private key or a JWT file others may read is refused when the credential is made, as the CLI refuses it. */
     @Test
     void sec_015_a_key_or_jwt_file_others_may_read_is_refused() throws Exception {
-        try (var authority = new Fakes.Authority(pki); var plane = new Fakes.HttpPlane(pki, false, List.of())) {
-            Path[] files = pki.credential(directory, "orders", ORDERS, "EC", 3600);
-            Files.setPosixFilePermissions(files[1], PosixFilePermissions.fromString("rw-r--r--"));
-            try (var client = new Client(plane.endpoint, options(authority, Credential.fromFiles(files[0], files[1])).build())) {
-                var refusal = assertThrows(Refusal.class, () -> client.evaluate(ASK));
-                assertEquals(Refusal.USAGE, refusal.code());
-                assertTrue(refusal.getMessage().contains("chmod 600"), refusal.getMessage());
-            }
-            Path jwt = jwtFile(issuerJwt("j"));
-            Files.setPosixFilePermissions(jwt, PosixFilePermissions.fromString("rw-rw----"));
-            try (var client = new Client(plane.endpoint, options(authority, Credential.fromJwtFile(jwt)).build())) {
-                var refusal = assertThrows(Refusal.class, () -> client.evaluate(ASK));
-                assertEquals(Refusal.USAGE, refusal.code());
-                assertTrue(refusal.getMessage().contains("the JWT file " + jwt
-                        + ": may be read by others than its owner: chmod 600 it"), refusal.getMessage());
-            }
-            // The CLI's rule: the reader's own file is named, not linked to.
-            Files.setPosixFilePermissions(jwt, PosixFilePermissions.fromString("rw-------"));
-            Path linked = Files.createSymbolicLink(jwt.resolveSibling("linked.jwt"), jwt);
-            try (var client = new Client(plane.endpoint, options(authority, Credential.fromJwtFile(linked)).build())) {
-                var refusal = assertThrows(Refusal.class, () -> client.evaluate(ASK));
-                assertTrue(refusal.getMessage().contains("is a link: name the file itself"), refusal.getMessage());
-            }
-            assertTrue(authority.asks.isEmpty(), "nothing read, nothing asked");
+        Path[] files = pki.credential(directory, "orders", ORDERS, "EC", 3600);
+        Files.setPosixFilePermissions(files[1], PosixFilePermissions.fromString("rw-r--r--"));
+        var refusal = assertThrows(Refusal.class, () -> Credential.fromFiles(files[0], files[1]));
+        assertEquals(Refusal.USAGE, refusal.code());
+        assertTrue(refusal.getMessage().contains("chmod 600"), refusal.getMessage());
+        Path jwt = jwtFile(issuerJwt("j"));
+        Files.setPosixFilePermissions(jwt, PosixFilePermissions.fromString("rw-rw----"));
+        refusal = assertThrows(Refusal.class, () -> Credential.fromJwtFile(jwt));
+        assertEquals(Refusal.USAGE, refusal.code());
+        assertTrue(refusal.getMessage().contains("the JWT file " + jwt
+                + ": may be read by others than its owner: chmod 600 it"), refusal.getMessage());
+        // The CLI's rule: the reader's own file is named, not linked to.
+        Files.setPosixFilePermissions(jwt, PosixFilePermissions.fromString("rw-------"));
+        Path linked = Files.createSymbolicLink(jwt.resolveSibling("linked.jwt"), jwt);
+        refusal = assertThrows(Refusal.class, () -> Credential.fromJwtFile(linked));
+        assertTrue(refusal.getMessage().contains("is a link: name the file itself"), refusal.getMessage());
+    }
+
+    /**
+     * D-G6-3: the certificate, key and chain files are read when the credential is made, so a missing one is
+     * refused then; read again when they change, the certificate held serving while a replacement is half-written.
+     */
+    @Test
+    void certificateFilesAreReadWhenMadeAndAgainWhenTheyChange() throws Exception {
+        var missing = assertThrows(Refusal.class, () -> Credential.fromFiles(directory.resolve("none.pem"),
+                directory.resolve("none.key")));
+        assertEquals(Refusal.USAGE, missing.code());
+        assertEquals("validation", missing.errorClass());
+        Path[] files = pki.credential(directory, "orders", ORDERS, "EC", 3600);
+        var credential = Credential.fromFiles(files[0], files[1]);
+        var first = credential.certificate();
+        Files.writeString(files[0], "-----BEGIN CERTIFICATE-----\nhalf");
+        Files.setLastModifiedTime(files[0], java.nio.file.attribute.FileTime.fromMillis(System.currentTimeMillis() + 3_000));
+        assertTrue(first.same(credential.certificate()), "halfway through a replacement, the certificate held serves");
+        assertEquals(first.leaf(), credential.certificate().leaf());
+        pki.credential(directory, "orders", ORDERS, "EC", 7200);
+        Files.setLastModifiedTime(files[0], java.nio.file.attribute.FileTime.fromMillis(System.currentTimeMillis() + 6_000));
+        var second = credential.certificate();
+        assertNotEquals(first.x5t(), second.x5t(), "the replaced certificate, read once it changed");
+        assertEquals(ProofKey.of(second.key(), second.leaf().getPublicKey()).jkt(), credential.proofKey().jkt(),
+                "and its key signs the proofs");
+    }
+
+    /** D-G6-2: a JWT file is read when the credential is made, so a missing file or one that holds no JWT is refused then. */
+    @Test
+    void aJwtFileIsReadWhenMade() throws Exception {
+        var missing = assertThrows(Refusal.class, () -> Credential.fromJwtFile(directory.resolve("none.jwt")));
+        assertEquals(Refusal.USAGE, missing.code());
+        assertTrue(missing.getMessage().contains("the JWT file"), missing.getMessage());
+        Path garbage = jwtFile("not a jwt");
+        var refusal = assertThrows(Refusal.class, () -> Credential.fromJwtFile(garbage));
+        assertEquals(Refusal.USAGE, refusal.code());
+        assertFalse(refusal.getMessage().contains("not a jwt"), "a JWT file's content is never printed");
+    }
+
+    /** D-G6-2: `fromSpiffe` with no socket reads `SPIFFE_ENDPOINT_SOCKET`; neither is refused naming both. */
+    @Test
+    void fromSpiffeWithoutASocketReadsTheStandardVariable() {
+        assertEquals("unix:///run/spire/agent.sock", WorkloadApi.socket(null,
+                Map.of(Credential.SPIFFE_ENDPOINT_SOCKET, "unix:///run/spire/agent.sock")));
+        assertEquals("tcp://127.0.0.1:8081", WorkloadApi.socket("tcp://127.0.0.1:8081",
+                Map.of(Credential.SPIFFE_ENDPOINT_SOCKET, "unix:///run/spire/agent.sock")), "the socket given first");
+        var refusal = assertThrows(Refusal.class, () -> WorkloadApi.socket(null, Map.of()));
+        assertEquals(Refusal.USAGE, refusal.code());
+        assertEquals("usage: an SVID is read from the Workload API: its socket, or SPIFFE_ENDPOINT_SOCKET",
+                refusal.getMessage());
+        org.junit.jupiter.api.Assumptions.assumeTrue(System.getenv(Credential.SPIFFE_ENDPOINT_SOCKET) == null,
+                Credential.SPIFFE_ENDPOINT_SOCKET + " is set in this environment");
+        assertEquals(Refusal.USAGE, assertThrows(Refusal.class, Credential::fromSpiffe).code());
+        assertEquals(Refusal.USAGE, assertThrows(Refusal.class, () -> Credential.fromSpiffe(null, "spiffe://a/b")).code());
+    }
+
+    /** D-G6-2: a token is held by the thumbprint it is bound to: a proof key that changes asks a new token. */
+    @Test
+    void aProofKeyThatChangesIsANewToken() throws Exception {
+        var own = new OwnTokens();
+        try (var plane = new Fakes.HttpPlane(pki, false, List.of());
+                var client = new Client(plane.endpoint, Client.Options.builder().resource(Fakes.RESOURCE)
+                        .credential(own).caFile(ca).build())) {
+            assertTrue(client.evaluate(ASK).decision());
+            String before = own.key.jkt();
+            own.key = ProofKey.generate();
+            assertTrue(client.evaluate(ASK).decision());
+            assertEquals(2, own.asked.size(), "a new token for the new key");
+            var last = plane.checker.seen.get(plane.checker.seen.size() - 1);
+            assertEquals(own.key.jkt(), last.proofJkt());
+            assertEquals(own.key.jkt(), last.claims().path("cnf").path("jkt").asText());
+            assertNotEquals(before, last.proofJkt());
         }
     }
 
@@ -729,7 +903,8 @@ class CredentialTest {
                         .credential(Credential.fromJwtProvider(() -> issuerJwt("p"))).caFile(ca).build())) {
             var refusal = assertThrows(Refusal.class, () -> client.evaluate(ASK));
             assertEquals(Refusal.USAGE, refusal.code());
-            assertTrue(refusal.getMessage().contains(Client.PLATFORM_ENDPOINT), refusal.getMessage());
+            assertEquals("usage: a credential that exchanges at the token endpoint needs the Platform Plane, where the "
+                    + "Authority Plane is read: platformEndpoint or " + Client.PLATFORM_ENDPOINT, refusal.getMessage());
             assertTrue(plane.checker.seen.isEmpty());
         }
     }

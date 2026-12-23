@@ -166,6 +166,10 @@ final class Fakes {
         volatile String issuer;
         volatile long expiresIn = 600;
         volatile boolean down;
+        /** Whether the token endpoint refuses every credential, {@code invalid_client}, as for a suspended identity. */
+        /** The status the Authority Plane answers every request with while it is down. */
+        volatile int downStatus = 503;
+        volatile boolean refuse;
         /** The client assertions admitted: one presented again is refused, as a spent JWT is. */
         final java.util.Set<String> spent = java.util.concurrent.ConcurrentHashMap.newKeySet();
         /** What the next token is changed to: a wrong {@code aud}, {@code iss}, type or confirmation. */
@@ -184,12 +188,15 @@ final class Fakes {
         private void handle(HttpExchange exchange) throws IOException {
             try {
                 if (down) {
-                    answer(exchange, 503, "{\"code\":\"unavailable\",\"message\":\"down\"}", Map.of());
+                    answer(exchange, downStatus, "{\"code\":\"unavailable\",\"message\":\"down\"}", Map.of());
                 } else if (exchange.getRequestURI().getPath().equals("/.well-known/permguard-platform")) {
                     answer(exchange, 200, "{\"version\":1,\"platform\":\"permguard://acme.com/global/eu-west-1/platform-plane\","
                             + "\"org\":\"acme.com\",\"partition\":\"global\",\"authority\":{\"identifier\":\"" + authority
                             + "\",\"url\":\"" + url + "\",\"issuer\":\"" + issuer + "\"},\"audit\":{},\"inventory\":{},"
+                            + "\"infrastructure\":{\"sources\":[{\"name\":\"local\",\"kind\":\"x509\"}]},"
                             + "\"digest\":\"sha256:00\"}", Map.of());
+                } else if (refuse) {
+                    answer(exchange, 401, "{\"error\":\"invalid_client\"}", Map.of());
                 } else {
                     token(exchange);
                 }

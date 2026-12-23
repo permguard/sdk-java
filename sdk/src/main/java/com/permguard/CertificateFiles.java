@@ -14,7 +14,10 @@ import java.util.Objects;
 
 /**
  * The built-in certificate credential: a certificate, its private key and, when it chains to its
- * source's CA through intermediates, the chain, in PEM files read again when any changes. The
+ * source's CA through intermediates, the chain, in PEM files read when it is made, so a missing or
+ * unreadable file is refused {@code usage} then, and again when any changes. While what is read holds
+ * no certificate and its key, as halfway through a replacement, the certificate held serves until it
+ * expires. The
  * certificate's one URI SAN is the identifier it proves; the key is read only when nobody but its
  * owner reads it (SEC-015). Its token is exchanged at the token endpoint by the certificate itself
  * ({@code tls_client_auth}).
@@ -31,20 +34,31 @@ final class CertificateFiles implements Credential {
         this.cert = Objects.requireNonNull(cert, "cert");
         this.key = Objects.requireNonNull(key, "key");
         this.chain = chain;
+        certificate();
     }
 
     @Override
     public synchronized Certificate certificate() {
         String now = stamp(cert) + "|" + stamp(key) + "|" + (chain == null ? "" : stamp(chain));
         if (held == null || !now.equals(stamp)) {
-            var certificates = new ArrayList<>(read(cert, "certificate"));
-            if (certificates.isEmpty()) throw Refusal.usage("the credential's certificate " + cert + " holds none");
-            if (chain != null) certificates.addAll(read(chain, "chain"));
-            X509Certificate leaf = certificates.get(0);
-            var read = proving(new Certificate(certificates,
-                    Pem.privateKey(Secrets.read(key, "the private key"), leaf)), Identifier.SCHEME);
-            proofKey = ProofKey.of(read.key(), leaf.getPublicKey());
-            held = read;
+            Certificate read;
+            try {
+                var certificates = new ArrayList<>(read(cert, "certificate"));
+                if (certificates.isEmpty()) throw Refusal.usage("the credential's certificate " + cert + " holds none");
+                if (chain != null) certificates.addAll(read(chain, "chain"));
+                X509Certificate leaf = certificates.get(0);
+                read = proving(new Certificate(certificates,
+                        Pem.privateKey(Secrets.read(key, "the private key"), leaf)), Identifier.SCHEME);
+            } catch (Refusal unusable) {
+                // Files halfway through their replacement: the certificate held serves until it expires,
+                // and they are read again on the next ask.
+                if (held != null && held.notAfter() > System.currentTimeMillis() / 1000) return held;
+                throw unusable;
+            }
+            if (!read.same(held)) {
+                proofKey = ProofKey.of(read.key(), read.leaf().getPublicKey());
+                held = read;
+            }
             stamp = now;
         }
         return held;

@@ -44,6 +44,19 @@ final class WorkloadApi implements Credential {
     private Certificate held;
     private ProofKey proofKey;
 
+    /**
+     * The Workload API's socket: {@code given}, else {@code SPIFFE_ENDPOINT_SOCKET} of {@code env}; refused
+     * {@code usage} when neither names one.
+     */
+    static String socket(String given, java.util.Map<String, String> env) {
+        String socket = given != null && !given.isBlank() ? given : env.get(Credential.SPIFFE_ENDPOINT_SOCKET);
+        if (socket == null || socket.isBlank()) {
+            throw Refusal.usage("an SVID is read from the Workload API: its socket, or "
+                    + Credential.SPIFFE_ENDPOINT_SOCKET);
+        }
+        return socket;
+    }
+
     WorkloadApi(String socket, String spiffeId, Duration timeout) {
         this.socket = java.util.Objects.requireNonNull(socket, "socket");
         if (spiffeId != null && !spiffeId.startsWith("spiffe://")) {

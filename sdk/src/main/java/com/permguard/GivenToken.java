@@ -16,9 +16,10 @@ import java.util.Objects;
  * renewed. A {@code DPoP} token comes with the key pair its {@code cnf.jkt} names and reaches TLS
  * listeners, with a proof of that key; a certificate-bound one comes with the certificate its
  * {@code cnf.x5t#S256} names and reaches the listeners that ask for it (mTLS). It is checked when it is
- * given: an access token ({@code typ} {@code at+jwt}) bound to that key, with an {@code exp}; and before
- * it is sent: for the {@code resource} asked, bound as the listener asks, not expired. Nothing here
- * prints the token.
+ * given: an access token ({@code typ} {@code at+jwt}) bound to that key, with an {@code exp} and an
+ * {@code aud}, a string or an array of one; and before it is sent, in this order: for the {@code resource}
+ * asked ({@code usage}), bound as the listener asks ({@code usage}), not expired ({@code unauthenticated}).
+ * Nothing here prints the token.
  */
 final class GivenToken implements Credential {
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -27,7 +28,7 @@ final class GivenToken implements Credential {
     private final Token.Type type;
     private final ProofKey proofKey;
     private final Certificate certificate;
-    private final JsonNode audience;
+    private final String audience;
     private final Instant expiresAt;
     private final String bound;
 
@@ -55,6 +56,12 @@ final class GivenToken implements Credential {
             throw Refusal.usage("the token given is not bound to the key given with it: its `cnf` names no `"
                     + member + "` of " + (type == Token.Type.DPOP ? "that key" : "that certificate"));
         }
+        JsonNode aud = claims.path("aud");
+        String audience = aud.isTextual() ? aud.asText()
+                : aud.isArray() && aud.size() == 1 && aud.get(0).isTextual() ? aud.get(0).asText() : null;
+        if (audience == null || audience.isEmpty()) {
+            throw Refusal.usage("the token given names no `aud`, the one Plane it is for: a string, or an array of one");
+        }
         if (!claims.path("exp").canConvertToLong()) {
             throw Refusal.usage("the token given has no `exp`: a token given is never renewed, and ends when it expires");
         }
@@ -62,7 +69,7 @@ final class GivenToken implements Credential {
         this.type = type;
         this.proofKey = proofKey;
         this.certificate = certificate;
-        this.audience = claims.path("aud");
+        this.audience = audience;
         this.expiresAt = Instant.ofEpochSecond(claims.path("exp").asLong());
         this.bound = expected;
     }
@@ -90,14 +97,12 @@ final class GivenToken implements Credential {
 
     @Override
     public Token token(TokenRequest request) {
-        boolean forResource = audience.isTextual() ? audience.asText().equals(request.resource())
-                : audience.isArray() && audience.size() == 1 && audience.get(0).asText("").equals(request.resource());
-        if (!forResource) {
+        if (!audience.equals(request.resource())) {
             throw Refusal.usage("the token given is not for " + request.resource() + ": its `aud` names another destination");
         }
         if (type == Token.Type.BEARER && request.binding() == TokenRequest.Binding.DPOP) {
-            throw Refusal.usage("the token given is bound to its certificate (`cnf.x5t#S256`): it serves a listener "
-                    + "that asks for the certificate, and this one runs TLS without");
+            throw Refusal.usage("the token given is bound to its certificate (cnf.x5t#S256) and is sent beside it to "
+                    + "listeners with mutual TLS only: this listener asks for no client certificate");
         }
         if (!expiresAt.isAfter(Instant.now())) {
             throw Refusal.unauthenticated("the token given expired at " + expiresAt + ": a token given is never renewed");

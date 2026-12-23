@@ -95,7 +95,7 @@ public final class Client implements AutoCloseable {
             try {
                 platformUri = URI.create(platformEndpoint);
             } catch (IllegalArgumentException exception) {
-                throw Refusal.usage("the Platform Plane's endpoint is https://<host>[:<port>], not " + platformEndpoint);
+                throw Refusal.usage(Platform.notAnAddress(platformEndpoint));
             }
             platform = new Platform(platformUri, trust, timeout);
         }

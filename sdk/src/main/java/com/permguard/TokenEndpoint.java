@@ -98,7 +98,7 @@ public final class TokenEndpoint {
             throw new Refusal("validation", Refusal.TLS_CLIENT_CERTIFICATE_REQUIRED, "a JWT's token is bound with "
                     + "DPoP and reaches TLS listeners only: this listener asks for a certificate", null, null, null);
         }
-        if (jwt == null || jwt.split("\\.", -1).length != 3 || !jwt.chars().allMatch(c -> c > 0x20 && c < 0x7f)) {
+        if (!JwtAssertion.compact(jwt)) {
             throw Refusal.usage("the JWT is not a compact JWS, three base64url parts");
         }
         String form = "grant_type=client_credentials&resource=" + encode(resource) + "&client_assertion_type="
@@ -110,8 +110,8 @@ public final class TokenEndpoint {
 
     private Token exchange(String form, Credential.Certificate shown, String refused) {
         if (platform == null) {
-            throw Refusal.usage("a token is asked at the Authority Plane the Platform Plane names: "
-                    + Client.PLATFORM_ENDPOINT + " or platformEndpoint");
+            throw Refusal.usage("a credential that exchanges at the token endpoint needs the Platform Plane, where "
+                    + "the Authority Plane is read: platformEndpoint or " + Client.PLATFORM_ENDPOINT);
         }
         Platform.Document document = platform.document();
         Identifier destination = Identifier.parse(resource);
@@ -234,11 +234,13 @@ public final class TokenEndpoint {
             message = description.isEmpty() ? "the Authority Plane issued no token"
                     : "the Authority Plane issued no token: " + printable(description);
         }
+        // The token endpoint refuses a request with 400 and a credential with 401 or 403; any other
+        // answer is an Authority Plane that could not answer, as a call that never reached it, and
+        // the token held serves until it ends.
         String errorClass = switch (status) {
             case 400 -> "validation";
             case 401, 403 -> "authorization";
-            case 429, 503 -> "unavailable";
-            default -> "internal";
+            default -> Refusal.UNAVAILABLE;
         };
         return new Refusal(errorClass, error, message, status, null, null);
     }

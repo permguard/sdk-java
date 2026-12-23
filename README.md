@@ -210,12 +210,12 @@ The SDK reads a credential, obtains the token itself and renews it before it exp
 A built-in credential reads, at `PERMGUARD_PLATFORM_ENDPOINT`, the Platform Plane's document, `/.well-known/permguard-platform`: the Authority Plane's address and the issuer its tokens carry, once at the first call and again every five minutes.
 It asks the token at that Authority Plane, for the `resource` the client is given, and the client holds it until a third of its lifetime is left.
 
-| Credential                 | Environment                                                                               | In code                                                                 |
-| -------------------------- | ----------------------------------------------------------------------------------------- | ----------------------------------------------------------------------- |
-| Certificate                | `PERMGUARD_CREDENTIAL_CERT`, `PERMGUARD_CREDENTIAL_KEY`, and `PERMGUARD_CREDENTIAL_CHAIN` | `Credential.fromFiles(cert, key)`, `fromFiles(cert, key, chain)`        |
-| SPIFFE                     | `PERMGUARD_CREDENTIAL_SPIFFE_SOCKET`, and `PERMGUARD_CREDENTIAL_SPIFFE_ID`                | `Credential.fromSpiffe(socket)`, `fromSpiffe(socket, spiffeId)`         |
-| JWT of an `oidc` source    | `PERMGUARD_CREDENTIAL_JWT_FILE`                                                           | `Credential.fromJwtFile(path)`, `fromJwtProvider(provider)`             |
-| Token given, never renewed | none: given by the caller with the key it is bound to                                     | `Credential.fromToken(token, keyPair)`, `fromToken(token, certificate)` |
+| Credential                 | Environment                                                                               | In code                                                                         |
+| -------------------------- | ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
+| Certificate                | `PERMGUARD_CREDENTIAL_CERT`, `PERMGUARD_CREDENTIAL_KEY`, and `PERMGUARD_CREDENTIAL_CHAIN` | `Credential.fromFiles(cert, key)`, `fromFiles(cert, key, chain)`                |
+| SPIFFE                     | `PERMGUARD_CREDENTIAL_SPIFFE_SOCKET`, and `PERMGUARD_CREDENTIAL_SPIFFE_ID`                | `Credential.fromSpiffe()`, `fromSpiffe(socket)`, `fromSpiffe(socket, spiffeId)` |
+| JWT of an `oidc` source    | `PERMGUARD_CREDENTIAL_JWT_FILE`                                                           | `Credential.fromJwtFile(path)`, `fromJwtProvider(provider)`                     |
+| Token given, never renewed | none: given by the caller with the key it is bound to                                     | `Credential.fromToken(token, keyPair)`, `fromToken(token, certificate)`         |
 
 `Credential.fromEnv()` takes the one credential the environment names, and refuses none, or more than one, with the code `usage`, naming the variables.
 These are the variables a Host and the Permguard CLI read for theirs, the same in every Permguard SDK; `SPIFFE_ENDPOINT_SOCKET` alone is no credential.
@@ -223,12 +223,15 @@ These are the variables a Host and the Permguard CLI read for theirs, the same i
 
 A certificate is PEM, its chain after it or in the chain file, and its one URI SAN is the identifier it proves, such as `permguard://acme.com/global/eu-west-1/application/orders`; its key is PEM, PKCS#8 for EC P-256, P-384, Ed25519 and RSA, PKCS#1 for RSA.
 An X.509-SVID is read from the SPIFFE Workload API at `unix:///…` on Linux, or `tcp://host:port`, and fetched again at half its validity.
-A JWT file holds one JWT of an `oidc` Identity Source, read again for each token, as its issuer's agent keeps it fresh; a provider is a `Supplier<String>` of the application, asked for each token.
+`Credential.fromSpiffe()`, or a `null` socket, reads the Workload API's address from `SPIFFE_ENDPOINT_SOCKET`, as every SPIFFE library does: the code chose SPIFFE, the variable only says where it is.
+Neither is refused `usage`, naming both.
+A JWT file holds one JWT of an `oidc` Identity Source, read when the credential is made, so a missing file or one that holds no JWT is refused then, and again for each token, as its issuer's agent keeps it fresh; a provider is a `Supplier<String>` of the application, asked for each token.
 The JWT is presented at the token endpoint as a client assertion (RFC 7523) with a DPoP proof of a key the credential makes once, in memory; a JWT is spent there, and one already used is refused `invalid_client`, to be replaced.
-A given token is an access token (`typ` `at+jwt`) with an `exp`: a `DPoP` one with the key pair of its `cnf.jkt`, or a certificate-bound one with the `Credential.Certificate` of its `cnf.x5t#S256`; it must be for the `resource`, and it is refused before anything is sent when it is not, or once it has expired.
+A given token is an access token (`typ` `at+jwt`) with an `exp` and an `aud`, a string or an array of one: a `DPoP` one with the key pair of its `cnf.jkt`, or a certificate-bound one with the `Credential.Certificate` of its `cnf.x5t#S256`; any other is refused `usage` when it is given.
+Before anything is sent it is refused `usage` when its `aud` is not the `resource`, `usage` when it is certificate-bound and the listener runs TLS, and `unauthenticated` once it has expired.
 A private key or a JWT file is read only as the Permguard CLI reads its credential's files: the reader's own file, named, not linked to, that nobody else may read (`chmod 600`), or a file root owns that its group may only read (`chmod 440`), as an orchestrator mounts a secret; any other is refused, and the refusal says which `chmod` to run.
 On Windows the owner-only rule is the file's access list: the Java and .NET SDKs refuse a file whose access list lets anybody but its owner, SYSTEM and the Administrators read it; the Go, Node, Python and Rust SDKs, whose standard libraries read no access list, do not check it there, and the deployment keeps the file its owner's.
-Every file is read again when it changes.
+A certificate, its key and its chain are read when the credential is made, so a missing or unreadable file is refused `usage` then, and again when any changes; while what is read holds no certificate and its key, as halfway through a replacement, the certificate held serves until it expires.
 
 The token takes the profile of the listener, learnt from the TLS handshake:
 
@@ -243,9 +246,11 @@ A DPoP proof carries the nonce its connection's replica gave: refused `use_dpop_
 Its proofs follow Permguard's DPoP vectors: an EC P-256 or P-384 key signs `ES256` or `ES384`, an Ed25519 key `EdDSA`, an RSA key `PS256`.
 Over HTTP the client speaks HTTP/2, one connection to the data plane that every call shares; the JDK tells no client which connection a request took, so a connection it replaced costs one retry.
 A token is sent only when it is the one asked: of the scheme asked, bound to the proof key or the certificate shown, not expired; from the Authority Plane, also for the `resource` and from the issuer the Platform Plane publishes; any other is refused `unauthenticated` and never sent.
-A new certificate or SVID is a new token and a new connection; a certificate past its `notAfter` gets no new token, and the token held serves until it ends, as it does while the credential cannot give another.
+A token is held by its binding, the digest of the certificate shown and the thumbprint it is bound to, so a new certificate, SVID or proof key is a new token, and a new certificate a new connection.
+A certificate past its `notAfter` gets no new token, refused `usage`.
+While the Authority Plane cannot answer, a refusal of class `unavailable`, the token held serves until it ends; any other refusal, such as `invalid_client` for an identity suspended, drops it.
 
-### Your own credential
+### A credential of your own
 
 `Credential` is an interface: a package outside the SDK implements it for a credential of its own, such as a cloud's identity or an Authority Plane of another product, with no change to the SDK.
 The client asks it three questions:
@@ -257,22 +262,30 @@ The client asks it three questions:
 | `token(TokenRequest)` | a `Token` for `request.resource()`, bound as `request.binding()` asks: `CERTIFICATE`, `cnf.x5t#S256`; `DPOP`, `cnf.jkt`    |
 
 `request.endpoint()` is the Permguard Authority Plane's token endpoint, which the SDK gives: `exchangeCertificate()` presents `certificate()` (`tls_client_auth`), and `exchangeAssertion(jwt)` presents a JWT as a client assertion with a proof of `proofKey()`.
-An extension that gets its JWT its own way reuses it, and one whose tokens come from elsewhere ignores it:
+An extension that gets its JWT its own way reuses it, and one whose tokens come from elsewhere ignores it.
+An example, written here only: a workload whose platform hands it a JWT of an `oidc` Identity Source over a local endpoint.
 
 ```java
 import com.permguard.Credential;
 import com.permguard.ProofKey;
 import com.permguard.Token;
 import com.permguard.TokenRequest;
-import java.util.function.Supplier;
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.time.Duration;
 
-/** A JWT the platform the application runs on issues it, exchanged at the Permguard Authority Plane. */
-public final class PlatformIdentity implements Credential {
+/** A JWT the platform hands this workload at a local endpoint, exchanged at the Authority Plane for a token bound to a key it makes once. */
+public final class HandedJwt implements Credential {
+    private final HttpClient http = HttpClient.newHttpClient();
     private final ProofKey key = ProofKey.generate();
-    private final Supplier<String> platformJwt;
+    private final URI url;
 
-    public PlatformIdentity(Supplier<String> platformJwt) {
-        this.platformJwt = platformJwt;
+    public HandedJwt(URI url) {
+        this.url = url;
     }
 
     @Override
@@ -287,11 +300,22 @@ public final class PlatformIdentity implements Credential {
 
     @Override
     public Token token(TokenRequest request) {
-        return request.endpoint().exchangeAssertion(platformJwt.get());
+        // A JWT is spent at the token endpoint: one asked of the platform for each token.
+        try {
+            String jwt = http.send(HttpRequest.newBuilder(url).timeout(Duration.ofSeconds(5)).build(),
+                    HttpResponse.BodyHandlers.ofString()).body().strip();
+            return request.endpoint().exchangeAssertion(jwt);
+        } catch (IOException exception) {
+            throw new UncheckedIOException(exception);
+        } catch (InterruptedException exception) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(exception);
+        }
     }
 }
 ```
 
+`Client.Options.builder().credential(new HandedJwt(URI.create("http://127.0.0.1:8080/jwt")))` takes it as it takes a built-in; with no certificate to show, it reaches TLS listeners only, as a built-in JWT does.
 The client sends what `token` returns only when it is bound as asked: a `Token` of type `DPOP` whose `bound` is `proofKey().jkt()`, or of type `BEARER` whose `bound` is the certificate's `x5t#S256`.
 
 The development configurations Permguard ships grant `decision.evaluate` to every caller on their plaintext listener, so the quick start needs no credential.

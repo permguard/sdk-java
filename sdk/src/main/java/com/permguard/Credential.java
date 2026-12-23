@@ -39,7 +39,7 @@ import java.util.function.Supplier;
  *   <tr><th>Credential</th><th>In code</th><th>Environment</th></tr>
  *   <tr><td>certificate</td><td>{@link #fromFiles(Path, Path, Path)}</td>
  *       <td>{@value #CERT}, {@value #KEY}, {@value #CHAIN}</td></tr>
- *   <tr><td>SPIFFE</td><td>{@link #fromSpiffe(String, String)}</td>
+ *   <tr><td>SPIFFE</td><td>{@link #fromSpiffe()}, {@link #fromSpiffe(String)}, {@link #fromSpiffe(String, String)}</td>
  *       <td>{@value #SPIFFE_SOCKET}, {@value #SPIFFE_ID}</td></tr>
  *   <tr><td>JWT of an {@code oidc} source</td><td>{@link #fromJwtFile(Path)}, {@link #fromJwtProvider(Supplier)}</td>
  *       <td>{@value #JWT_FILE}</td></tr>
@@ -62,6 +62,11 @@ public interface Credential {
     String SPIFFE_ID = "PERMGUARD_CREDENTIAL_SPIFFE_ID";
     /** A file holding one JWT of an {@code oidc} source, read again for each token, readable by its owner alone. */
     String JWT_FILE = "PERMGUARD_CREDENTIAL_JWT_FILE";
+    /**
+     * Where every SPIFFE library finds the Workload API: {@link #fromSpiffe()} reads it when it is given no
+     * socket; alone it is no credential, and {@link #fromEnv()} never reads it.
+     */
+    String SPIFFE_ENDPOINT_SOCKET = "SPIFFE_ENDPOINT_SOCKET";
 
     /**
      * The certificate to show on the connection, with its key and chain, as it holds now; {@code null}
@@ -136,6 +141,15 @@ public interface Credential {
             return uris.get(0);
         }
 
+        /** The identifier a refusal names it by: its one URI SAN, else its subject. */
+        String named() {
+            try {
+                return uri();
+            } catch (Refusal notOne) {
+                return leaf().getSubjectX500Principal().getName();
+            }
+        }
+
         /** Whether {@code other} is this certificate with this key. */
         boolean same(Certificate other) {
             return other != null && x5t().equals(other.x5t()) && Arrays.equals(key.getEncoded(), other.key.getEncoded());
@@ -157,32 +171,53 @@ public interface Credential {
         return Environment.credential(System.getenv());
     }
 
-    /** A certificate and its private key, PEM, read again when either changes. */
+    /**
+     * A certificate and its private key, PEM, read now, so a missing or unreadable file is refused
+     * {@code usage} here, and again when either changes.
+     */
     static Credential fromFiles(Path cert, Path key) {
         return new CertificateFiles(cert, key, null);
     }
 
     /**
-     * A certificate, its private key and the intermediates up to its source's CA, PEM, read again when
-     * any changes. The certificate's one URI SAN is the identifier it proves; its key is PKCS#8 for
+     * A certificate, its private key and the intermediates up to its source's CA, PEM, read now, so a
+     * missing or unreadable file is refused {@code usage} here, and again when any changes; while what is
+     * read holds no certificate and its key, as halfway through a replacement, the certificate held serves
+     * until it expires. The certificate's one URI SAN is the identifier it proves; its key is PKCS#8 for
      * EC P-256, P-384, Ed25519 and RSA, PKCS#1 for RSA, readable by its owner alone.
      */
     static Credential fromFiles(Path cert, Path key, Path chain) {
         return new CertificateFiles(cert, key, Objects.requireNonNull(chain, "chain"));
     }
 
-    /** The one X.509-SVID the SPIFFE Workload API at {@code socket}, {@code unix:///…} or {@code tcp://host:port}, gives. */
-    static Credential fromSpiffe(String socket) {
-        return new WorkloadApi(socket, null, WorkloadApi.TIMEOUT);
-    }
-
-    /** The X.509-SVID of {@code spiffeId} the SPIFFE Workload API at {@code socket} gives. Fetched again at half its validity. */
-    static Credential fromSpiffe(String socket, String spiffeId) {
-        return new WorkloadApi(socket, Objects.requireNonNull(spiffeId, "spiffeId"), WorkloadApi.TIMEOUT);
+    /**
+     * The one X.509-SVID the SPIFFE Workload API at {@value #SPIFFE_ENDPOINT_SOCKET} gives: the caller chose
+     * SPIFFE, and the standard variable says where the Workload API is. Refused {@code usage} when it is not set.
+     */
+    static Credential fromSpiffe() {
+        return fromSpiffe(null, null);
     }
 
     /**
-     * A file holding one JWT of an {@code oidc} source, read again for each token, as the agent of its
+     * The one X.509-SVID the SPIFFE Workload API at {@code socket}, {@code unix:///…} or {@code tcp://host:port},
+     * gives; {@value #SPIFFE_ENDPOINT_SOCKET} when {@code socket} is {@code null}.
+     */
+    static Credential fromSpiffe(String socket) {
+        return fromSpiffe(socket, null);
+    }
+
+    /**
+     * The X.509-SVID of {@code spiffeId}, or the only one when it is {@code null}, the SPIFFE Workload API at
+     * {@code socket} gives; {@value #SPIFFE_ENDPOINT_SOCKET} when {@code socket} is {@code null}, and refused
+     * {@code usage} naming both when neither names one. Fetched again at half its validity.
+     */
+    static Credential fromSpiffe(String socket, String spiffeId) {
+        return new WorkloadApi(WorkloadApi.socket(socket, System.getenv()), spiffeId, WorkloadApi.TIMEOUT);
+    }
+
+    /**
+     * A file holding one JWT of an {@code oidc} source, read now, so a missing file, one others may read or
+     * one that holds no JWT is refused {@code usage} here, and again for each token, as the agent of its
      * issuer keeps it fresh: presented at the token endpoint as a client assertion with a DPoP proof of a
      * key the credential makes in memory. It has no certificate: it reaches TLS listeners only.
      */
