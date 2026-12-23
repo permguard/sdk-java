@@ -208,7 +208,9 @@ The client connects to every Plane itself and reads no proxy, from the environme
 
 The SDK reads a credential, obtains the token itself and renews it before it expires.
 A built-in credential reads, at `PERMGUARD_PLATFORM_ENDPOINT`, the Platform Plane's document, `/.well-known/permguard-platform`: the Authority Plane's address and the issuer its tokens carry, once at the first call and again every five minutes.
-Of the Platform Plane's document the SDK checks what the specification asks a client, the same in every Permguard SDK: its `version`, 1, and the Authority Plane's `url`, an `https://` address, and `issuer`; it ignores every other member, and the address and issuer read apply at once.
+Of the Platform Plane's document the SDK checks what the specification asks a client, the same in every Permguard SDK: its `version`, 1, its `org` and `partition`, and the Authority Plane's `identifier`, of that org and partition, `url`, an `https://` address, and `issuer`; it ignores every other member.
+It holds the Authority Plane it read first: a later document that names another is another installation, never followed, and nothing is sent toward it; a new address or issuer of the one held applies at once.
+Before it asks a token, the SDK refuses with `usage` a `resource` outside the Authority Plane's org and partition, so no credential is ever shown to another installation.
 It asks the token at that Authority Plane, for the `resource` the client is given, and the client holds it until a third of its lifetime is left.
 
 | Credential                 | Environment                                                                               | In code                                                                         |

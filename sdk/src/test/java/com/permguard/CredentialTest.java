@@ -298,67 +298,150 @@ class CredentialTest {
     }
 
     /**
-     * The Platform Plane names the Authority Plane, read again every {@code platform.refresh}: a document read
-     * is followed at once, whatever Authority Plane it names; one refused, or a Platform Plane out of reach,
-     * leaves the one held in force.
+     * The Platform Plane names the Authority Plane, read again every {@code platform.refresh}: a new address or
+     * issuer of the one held is followed at once; another Authority Plane on a later read is another
+     * installation, never followed; one refused, or a Platform Plane out of reach, leaves the one held in force.
      */
     @Test
-    void thePlatformDocumentIsReadAndFollowed() throws Exception {
+    void thePlatformDocumentIsCheckedAndAnotherAuthorityPlaneIsNeverFollowed() throws Exception {
         try (var authority = new Fakes.Authority(pki)) {
             var platform = new Platform(java.net.URI.create(authority.url), Tls.trust(ca), java.time.Duration.ofSeconds(5),
                     java.time.Duration.ZERO);
-            assertEquals(authority.url, platform.document().url().toString());
+            assertEquals(Fakes.AUTHORITY, platform.document().authority().toString());
             authority.issuer = authority.url + "/issuer";
-            assertEquals(authority.url + "/issuer", platform.document().issuer(), "a new issuer, followed");
+            assertEquals(authority.url + "/issuer", platform.document().issuer(), "a new issuer of the same one, followed");
+            authority.authority = "permguard://acme.com/global/eu-west-1/audit-plane";
+            assertEquals(Fakes.AUTHORITY, platform.document().authority().toString(), "a malformed document, not followed");
             authority.authority = "permguard://acme.com/global/us-east-1/authority-plane";
             authority.issuer = authority.url + "/elsewhere";
-            assertEquals(authority.url + "/elsewhere", platform.document().issuer(),
-                    "another Authority Plane's identifier: a client reads the address and the issuer only");
+            var held = platform.document();
+            assertEquals(Fakes.AUTHORITY, held.authority().toString(),
+                    "another Authority Plane: another installation, never followed");
+            assertEquals(authority.url + "/issuer", held.issuer(), "nothing of the other one is taken");
+            authority.authority = Fakes.AUTHORITY;
             authority.down = true;
-            assertEquals(authority.url + "/elsewhere", platform.document().issuer(), "an unreachable one, the held serves");
+            assertEquals(Fakes.AUTHORITY, platform.document().authority().toString(), "an unreachable one, the held serves");
             authority.down = false;
             authority.issuer = "";
-            assertEquals(authority.url + "/elsewhere", platform.document().issuer(), "a document refused, the held serves");
+            assertEquals(authority.url + "/issuer", platform.document().issuer(), "a document refused, the held serves");
+            authority.issuer = authority.url;
+            assertEquals(authority.url, platform.document().issuer());
         }
     }
 
     /**
-     * D-G6-5 (SDKs, Platform Plane, Version): a client checks of the Platform Plane's document what the
-     * specification asks a client, the same in every SDK: its {@code version}, 1, and the Authority Plane's
-     * {@code url}, an {@code https://} address, and {@code issuer}. Every other member is a Host's, or
-     * unknown, and is ignored: the Platform Plane's identifier, the org and partition, the Authority Plane's
-     * identifier, the Audit and Inventory Planes, the infrastructure's sources and the digest.
+     * SDKs: a refresh that names another Authority Plane is another installation, never followed: the token
+     * is asked of the one held, and nothing, no certificate, assertion or token, is sent toward the other.
+     */
+    @Test
+    void aRefreshNamingAnotherAuthorityPlaneSendsNothingTowardIt() throws Exception {
+        try (var authority = new Fakes.Authority(pki); var other = new Fakes.Authority(pki)) {
+            var platform = new Platform(java.net.URI.create(authority.url), Tls.trust(ca), java.time.Duration.ofSeconds(5),
+                    java.time.Duration.ZERO);
+            var endpoint = new TokenEndpoint(platform, Tls.trust(ca), java.time.Duration.ofSeconds(5), Fakes.RESOURCE,
+                    TokenRequest.Binding.CERTIFICATE, certificate("orders", 3600),
+                    new java.util.concurrent.atomic.AtomicReference<>());
+            assertEquals(Token.Type.BEARER, endpoint.exchangeCertificate().type(), "a certificate-bound token");
+            assertEquals(1, authority.asks.size(), "the token asked of the Authority Plane read first");
+            authority.authority = "permguard://acme.com/global/us-east-1/authority-plane";
+            authority.authorityUrl = other.url;
+            endpoint.exchangeCertificate();
+            assertEquals(2, authority.asks.size(), "the token asked of the Authority Plane held");
+            assertEquals(0, other.requests.get(), "nothing sent toward another installation's Authority Plane");
+            assertTrue(other.asks.isEmpty());
+        }
+    }
+
+    /**
+     * SDKs, Platform Plane, Version: a client checks of the Platform Plane's document what the specification
+     * asks a client, the same in every SDK: its {@code version}, 1, its {@code org} and {@code partition}, and
+     * the Authority Plane's {@code identifier}, of that org and partition, {@code url}, an {@code https://}
+     * address, and {@code issuer}. Every other member is a Host's, or unknown, and is ignored: the Platform
+     * Plane's identifier, the Audit and Inventory Planes, the infrastructure's sources and the digest.
      */
     @Test
     void thePlatformDocumentIsCheckedAsTheSpecificationAsksAClient() {
-        String authority = "\"url\":\"https://ap.acme.com:8443\",\"issuer\":\"https://ap.acme.com:8443\"";
+        String partition = "\"org\":\"acme.com\",\"partition\":\"global\"";
+        String identifier = "\"identifier\":\"" + Fakes.AUTHORITY + "\"";
+        String address = "\"url\":\"https://ap.acme.com:8443\",\"issuer\":\"https://ap.acme.com:8443\"";
+        String authority = identifier + "," + address;
         for (String document : List.of(
-                "{\"version\":1,\"authority\":{" + authority + "}}",
-                "{\"version\":1,\"org\":\"acme.org\",\"partition\":\"not-a-partition\","
-                        + "\"platform\":\"permguard://acme.com/global/eu-west-1/audit-plane\","
-                        + "\"infrastructure\":{\"sources\":[]},"
-                        + "\"authority\":{\"identifier\":\"not an identifier\"," + authority + "},"
+                "{\"version\":1," + partition + ",\"authority\":{" + authority + "}}",
+                "{\"version\":1," + partition + ","
+                        + "\"platform\":\"permguard://acme.org/0198f2aa-0000-7000-8000-000000000010/r/audit-plane\","
+                        + "\"infrastructure\":{\"sources\":\"none\"},"
+                        + "\"authority\":{" + authority + ",\"history\":7},"
                         + "\"audit\":{\"identifier\":7,\"url\":\"http://audit\",\"history\":\"none\"},"
+                        + "\"inventory\":[\"not\",\"a\",\"plane\"],"
                         + "\"digest\":\"sha256:not-the-digest\",\"a-later-member\":{\"any\":[1]}}")) {
             var read = Platform.parse(document.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            assertEquals("acme.com", read.org(), document);
+            assertEquals("global", read.partition(), document);
+            assertEquals(Fakes.AUTHORITY, read.authority().toString(), document);
             assertEquals("https://ap.acme.com:8443", read.url().toString(), document);
             assertEquals("https://ap.acme.com:8443", read.issuer(), document);
         }
+        String other = "permguard://acme.com/0198f2aa-0000-7000-8000-000000000010/eu-west-1/authority-plane";
         for (var refused : List.of(
-                List.of("{\"authority\":{" + authority + "}}", "not of version 1"),
-                List.of("{\"version\":2,\"authority\":{" + authority + "}}", "not of version 1"),
-                List.of("{\"version\":\"1\",\"authority\":{" + authority + "}}", "not of version 1"),
+                List.of("{" + partition + ",\"authority\":{" + authority + "}}", "not of version 1"),
+                List.of("{\"version\":2," + partition + ",\"authority\":{" + authority + "}}", "not of version 1"),
+                List.of("{\"version\":\"1\"," + partition + ",\"authority\":{" + authority + "}}", "not of version 1"),
                 List.of("not json", "not JSON"),
-                List.of("{\"version\":1}", "it names no Authority Plane"),
-                List.of("{\"version\":1,\"authority\":{\"url\":\"http://ap\",\"issuer\":\"i\"}}", "url is not https://"),
-                List.of("{\"version\":1,\"authority\":{\"url\":\"not a url\",\"issuer\":\"i\"}}", "url is not https://"),
-                List.of("{\"version\":1,\"authority\":{\"url\":\"https://ap\"}}", "names no issuer"),
-                List.of("{\"version\":1,\"authority\":{\"url\":\"https://ap\",\"issuer\":\"\"}}", "names no issuer"))) {
+                List.of("{\"version\":1,\"partition\":\"global\",\"authority\":{" + authority + "}}", "names no org"),
+                List.of("{\"version\":1,\"org\":\"\",\"partition\":\"global\",\"authority\":{" + authority + "}}",
+                        "names no org"),
+                List.of("{\"version\":1,\"org\":\"acme.com\",\"authority\":{" + authority + "}}", "names no partition"),
+                List.of("{\"version\":1,\"org\":\"acme.com\",\"partition\":7,\"authority\":{" + authority + "}}",
+                        "names no partition"),
+                List.of("{\"version\":1," + partition + "}", "it names no Authority Plane"),
+                List.of("{\"version\":1," + partition + ",\"authority\":{" + address + "}}",
+                        "names no Authority Plane's identifier"),
+                List.of("{\"version\":1," + partition + ",\"authority\":{\"identifier\":\"not an identifier\"," + address
+                        + "}}", "is not an identifier"),
+                List.of("{\"version\":1," + partition + ",\"authority\":{\"identifier\":"
+                        + "\"permguard://acme.com/global/eu-west-1/audit-plane\"," + address + "}}",
+                        "is not the authority-plane"),
+                List.of("{\"version\":1," + partition + ",\"authority\":{\"identifier\":\"" + other + "\"," + address
+                        + "}}", "is not of the document's org and partition"),
+                List.of("{\"version\":1,\"org\":\"acme.org\",\"partition\":\"global\",\"authority\":{" + authority
+                        + "}}", "is not of the document's org and partition"),
+                List.of("{\"version\":1," + partition + ",\"authority\":{" + identifier
+                        + ",\"url\":\"http://ap\",\"issuer\":\"i\"}}", "url is not https://"),
+                List.of("{\"version\":1," + partition + ",\"authority\":{" + identifier
+                        + ",\"url\":\"https:///path\",\"issuer\":\"i\"}}", "url is not https://"),
+                List.of("{\"version\":1," + partition + ",\"authority\":{" + identifier
+                        + ",\"url\":\"not a url\",\"issuer\":\"i\"}}", "url is not https://"),
+                List.of("{\"version\":1," + partition + ",\"authority\":{" + identifier + ",\"url\":\"https://ap\"}}",
+                        "names no issuer"),
+                List.of("{\"version\":1," + partition + ",\"authority\":{" + identifier
+                        + ",\"url\":\"https://ap\",\"issuer\":\"\"}}", "names no issuer"))) {
             var refusal = assertThrows(Refusal.class,
                     () -> Platform.parse(refused.get(0).getBytes(java.nio.charset.StandardCharsets.UTF_8)), refused.get(0));
             assertEquals(Refusal.MALFORMED_RESPONSE, refusal.code(), refused.get(0));
             assertEquals(Refusal.UNAVAILABLE, refusal.errorClass(), refused.get(0));
             assertTrue(refusal.getMessage().contains(refused.get(1)), refusal.getMessage());
+        }
+    }
+
+    /**
+     * SDKs: a resource of another org or partition than the Authority Plane's is refused {@code usage} before
+     * a token is asked: no credential is shown to another installation, and the data plane gets no call.
+     */
+    @Test
+    void aResourceOutsideThePlatformsPartitionIsRefused() throws Exception {
+        for (String resource : List.of("permguard://acme.org/global/eu-west-1/data-plane/billing-dp-01",
+                "permguard://acme.com/0198f2aa-0000-7000-8000-000000000010/eu-west-1/data-plane/billing-dp-01")) {
+            try (var authority = new Fakes.Authority(pki); var plane = new Fakes.HttpPlane(pki, false, List.of());
+                    var client = new Client(plane.endpoint, options(authority, certificate("orders", 3600))
+                            .resource(resource).build())) {
+                var refusal = assertThrows(Refusal.class, () -> client.evaluate(ASK), resource);
+                assertEquals(Refusal.USAGE, refusal.code(), resource);
+                assertEquals("usage: the resource " + resource + " is not of the Platform Plane's partition, "
+                        + "acme.com/global: its tokens would be asked of another installation", refusal.getMessage());
+                assertTrue(authority.asks.isEmpty(), "no token asked");
+                assertEquals(1, authority.requests.get(), "the Platform Plane's document read, nothing else");
+                assertTrue(plane.checker.seen.isEmpty(), "the data plane got no call");
+            }
         }
     }
 

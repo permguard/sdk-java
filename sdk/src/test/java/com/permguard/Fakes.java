@@ -163,6 +163,10 @@ final class Fakes {
         final List<Map<String, String>> asks = new CopyOnWriteArrayList<>();
         final AtomicInteger nonceRefusals = new AtomicInteger();
         volatile String authority = AUTHORITY;
+        /** The Authority Plane's address the document names, this server's own when {@code null}. */
+        volatile String authorityUrl;
+        /** Every request this server received, its document and its token endpoint alike. */
+        final AtomicInteger requests = new AtomicInteger();
         volatile String issuer;
         volatile long expiresIn = 600;
         volatile boolean down;
@@ -186,13 +190,14 @@ final class Fakes {
         }
 
         private void handle(HttpExchange exchange) throws IOException {
+            requests.incrementAndGet();
             try {
                 if (down) {
                     answer(exchange, downStatus, "{\"code\":\"unavailable\",\"message\":\"down\"}", Map.of());
                 } else if (exchange.getRequestURI().getPath().equals("/.well-known/permguard-platform")) {
                     answer(exchange, 200, "{\"version\":1,\"platform\":\"permguard://acme.com/global/eu-west-1/platform-plane\","
                             + "\"org\":\"acme.com\",\"partition\":\"global\",\"authority\":{\"identifier\":\"" + authority
-                            + "\",\"url\":\"" + url + "\",\"issuer\":\"" + issuer + "\"},\"audit\":{},\"inventory\":{},"
+                            + "\",\"url\":\"" + (authorityUrl == null ? url : authorityUrl) + "\",\"issuer\":\"" + issuer + "\"},\"audit\":{},\"inventory\":{},"
                             + "\"infrastructure\":{\"sources\":[{\"name\":\"local\",\"kind\":\"x509\"}]},"
                             + "\"digest\":\"sha256:00\"}", Map.of());
                 } else if (refuse) {
