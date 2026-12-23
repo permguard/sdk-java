@@ -6,7 +6,6 @@ package com.permguard;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.IOException;
-import java.security.KeyPair;
 import java.time.Instant;
 import java.util.Base64;
 import java.util.Objects;
@@ -74,9 +73,9 @@ final class GivenToken implements Credential {
         this.bound = expected;
     }
 
-    static GivenToken dpop(String token, KeyPair key) {
+    static GivenToken dpop(String token, ProofKey key) {
         Objects.requireNonNull(key, "key");
-        return new GivenToken(token, Token.Type.DPOP, ProofKey.of(key.getPrivate(), key.getPublic()), null);
+        return new GivenToken(token, Token.Type.DPOP, key, null);
     }
 
     static GivenToken certificateBound(String token, Certificate certificate) {

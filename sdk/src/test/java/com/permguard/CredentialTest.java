@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -296,62 +297,96 @@ class CredentialTest {
         }
     }
 
-    /** The Platform Plane names the Authority Plane; another one on a later read is another installation, never followed. */
+    /**
+     * The Platform Plane names the Authority Plane, read again every {@code platform.refresh}: a document read
+     * is followed at once, whatever Authority Plane it names; one refused, or a Platform Plane out of reach,
+     * leaves the one held in force.
+     */
     @Test
-    void thePlatformDocumentIsCheckedAndAnotherAuthorityPlaneIsNeverFollowed() throws Exception {
+    void thePlatformDocumentIsReadAndFollowed() throws Exception {
         try (var authority = new Fakes.Authority(pki)) {
             var platform = new Platform(java.net.URI.create(authority.url), Tls.trust(ca), java.time.Duration.ofSeconds(5),
                     java.time.Duration.ZERO);
-            assertEquals(Fakes.AUTHORITY, platform.document().authority().toString());
+            assertEquals(authority.url, platform.document().url().toString());
             authority.issuer = authority.url + "/issuer";
-            assertEquals(authority.url + "/issuer", platform.document().issuer(), "a new issuer of the same one, followed");
-            authority.authority = "permguard://acme.com/global/eu-west-1/audit-plane";
-            assertEquals(Fakes.AUTHORITY, platform.document().authority().toString(), "a malformed document, not followed");
+            assertEquals(authority.url + "/issuer", platform.document().issuer(), "a new issuer, followed");
             authority.authority = "permguard://acme.com/global/us-east-1/authority-plane";
-            assertEquals(Fakes.AUTHORITY, platform.document().authority().toString(),
-                    "another Authority Plane: another installation, never followed");
-            authority.authority = Fakes.AUTHORITY;
+            authority.issuer = authority.url + "/elsewhere";
+            assertEquals(authority.url + "/elsewhere", platform.document().issuer(),
+                    "another Authority Plane's identifier: a client reads the address and the issuer only");
             authority.down = true;
-            assertEquals(Fakes.AUTHORITY, platform.document().authority().toString(), "an unreachable one, the held serves");
+            assertEquals(authority.url + "/elsewhere", platform.document().issuer(), "an unreachable one, the held serves");
             authority.down = false;
-            authority.issuer = authority.url;
-            var held = platform.document();
-            assertEquals(authority.url, held.issuer());
-        }
-        for (String document : List.of("{\"version\":2}", "not json",
-                "{\"version\":1,\"org\":\"acme.com\",\"partition\":\"global\",\"platform\":\"permguard://acme.com/global/r/platform-plane\","
-                        + "\"authority\":{\"identifier\":\"permguard://acme.com/global/r/authority-plane\",\"url\":\"http://ap\",\"issuer\":\"i\"}}")) {
-            assertThrows(Refusal.class, () -> Platform.parse(document.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+            authority.issuer = "";
+            assertEquals(authority.url + "/elsewhere", platform.document().issuer(), "a document refused, the held serves");
         }
     }
 
     /**
-     * The Platform Plane's document carries `infrastructure.sources`, required at a861fe000, and may carry
-     * members this SDK does not know: both are read past, never refused.
+     * D-G6-5 (SDKs, Platform Plane, Version): a client checks of the Platform Plane's document what the
+     * specification asks a client, the same in every SDK: its {@code version}, 1, and the Authority Plane's
+     * {@code url}, an {@code https://} address, and {@code issuer}. Every other member is a Host's, or
+     * unknown, and is ignored: the Platform Plane's identifier, the org and partition, the Authority Plane's
+     * identifier, the Audit and Inventory Planes, the infrastructure's sources and the digest.
      */
     @Test
-    void aPlatformDocumentWithItsInfrastructureIsRead() {
-        String document = "{\"version\":1,\"org\":\"acme.com\",\"partition\":\"global\","
-                + "\"platform\":\"permguard://acme.com/global/eu-west-1/platform-plane\","
-                + "\"infrastructure\":{\"sources\":[{\"name\":\"acme-ca\",\"kind\":\"x509\"},"
-                + "{\"name\":\"mesh\",\"kind\":\"spiffe\"}]},"
-                + "\"authority\":{\"identifier\":\"" + Fakes.AUTHORITY + "\",\"url\":\"https://ap.acme.com:8443\","
-                + "\"issuer\":\"https://ap.acme.com:8443\"},\"audit\":{},\"inventory\":{},\"digest\":\"sha256:00\","
-                + "\"a-later-member\":{\"any\":[1]}}";
-        var read = Platform.parse(document.getBytes(java.nio.charset.StandardCharsets.UTF_8));
-        assertEquals(Fakes.AUTHORITY, read.authority().toString());
-        assertEquals("https://ap.acme.com:8443", read.issuer());
+    void thePlatformDocumentIsCheckedAsTheSpecificationAsksAClient() {
+        String authority = "\"url\":\"https://ap.acme.com:8443\",\"issuer\":\"https://ap.acme.com:8443\"";
+        for (String document : List.of(
+                "{\"version\":1,\"authority\":{" + authority + "}}",
+                "{\"version\":1,\"org\":\"acme.org\",\"partition\":\"not-a-partition\","
+                        + "\"platform\":\"permguard://acme.com/global/eu-west-1/audit-plane\","
+                        + "\"infrastructure\":{\"sources\":[]},"
+                        + "\"authority\":{\"identifier\":\"not an identifier\"," + authority + "},"
+                        + "\"audit\":{\"identifier\":7,\"url\":\"http://audit\",\"history\":\"none\"},"
+                        + "\"digest\":\"sha256:not-the-digest\",\"a-later-member\":{\"any\":[1]}}")) {
+            var read = Platform.parse(document.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            assertEquals("https://ap.acme.com:8443", read.url().toString(), document);
+            assertEquals("https://ap.acme.com:8443", read.issuer(), document);
+        }
+        for (var refused : List.of(
+                List.of("{\"authority\":{" + authority + "}}", "not of version 1"),
+                List.of("{\"version\":2,\"authority\":{" + authority + "}}", "not of version 1"),
+                List.of("{\"version\":\"1\",\"authority\":{" + authority + "}}", "not of version 1"),
+                List.of("not json", "not JSON"),
+                List.of("{\"version\":1}", "it names no Authority Plane"),
+                List.of("{\"version\":1,\"authority\":{\"url\":\"http://ap\",\"issuer\":\"i\"}}", "url is not https://"),
+                List.of("{\"version\":1,\"authority\":{\"url\":\"not a url\",\"issuer\":\"i\"}}", "url is not https://"),
+                List.of("{\"version\":1,\"authority\":{\"url\":\"https://ap\"}}", "names no issuer"),
+                List.of("{\"version\":1,\"authority\":{\"url\":\"https://ap\",\"issuer\":\"\"}}", "names no issuer"))) {
+            var refusal = assertThrows(Refusal.class,
+                    () -> Platform.parse(refused.get(0).getBytes(java.nio.charset.StandardCharsets.UTF_8)), refused.get(0));
+            assertEquals(Refusal.MALFORMED_RESPONSE, refusal.code(), refused.get(0));
+            assertEquals(Refusal.UNAVAILABLE, refusal.errorClass(), refused.get(0));
+            assertTrue(refusal.getMessage().contains(refused.get(1)), refusal.getMessage());
+        }
     }
 
-    /** A resource of another partition than the Platform Plane's is refused before a token is asked. */
+    /** The proof key of {@code keys}, as a caller holding a key pair in memory gives it with a token. */
+    private static ProofKey proofKey(java.security.KeyPair keys) {
+        return ProofKey.of(keys.getPrivate(), keys.getPublic());
+    }
+
+    /**
+     * D-G6-4: a token given comes with the SDK's in-memory {@link ProofKey} or {@link Credential.Certificate};
+     * where the key comes from is the caller's, and {@link ProofKey#of} refuses a public half that is not the
+     * private key's.
+     */
     @Test
-    void aResourceOutsideThePlatformsPartitionIsRefused() throws Exception {
-        try (var authority = new Fakes.Authority(pki); var plane = new Fakes.HttpPlane(pki, false, List.of());
-                var client = new Client(plane.endpoint, options(authority, certificate("orders", 3600))
-                        .resource("permguard://acme.org/global/eu-west-1/data-plane/billing-dp-01").build())) {
-            assertEquals(Refusal.USAGE, assertThrows(Refusal.class, () -> client.evaluate(ASK)).code());
-            assertTrue(authority.asks.isEmpty());
-        }
+    void aTokenGivenTakesItsProofKeyOrItsCertificateInMemory() throws Exception {
+        var keys = Pki.keys("EC");
+        var key = proofKey(keys);
+        String given = accessToken("{\"jkt\":\"" + key.jkt() + "\"}", 600);
+        var credential = Credential.fromToken(given, key);
+        assertSame(key, credential.proofKey(), "the key given, the one its proofs are signed with");
+        assertNull(credential.certificate(), "a DPoP token given shows no certificate");
+        assertThrows(NullPointerException.class, () -> Credential.fromToken(given, (ProofKey) null));
+        assertThrows(NullPointerException.class, () -> Credential.fromToken(given, (Credential.Certificate) null));
+        var other = Pki.keys("EC");
+        assertEquals(Refusal.USAGE, assertThrows(Refusal.class,
+                () -> ProofKey.of(keys.getPrivate(), other.getPublic())).code());
+        assertEquals(Refusal.USAGE, assertThrows(Refusal.class,
+                () -> Credential.fromToken(given, proofKey(other))).code(), "bound to another key");
     }
 
     /** A JWT of {@code header} and {@code claims}, its signature a placeholder the client never checks. */
@@ -387,7 +422,7 @@ class CredentialTest {
         // identifier as its URI SAN, which a DNS subtree leaves alone: proved with expectIdentifier.
         try (var plane = new Fakes.HttpPlane(dns, false, List.of(Fakes.RESOURCE));
                 var client = new Client(plane.endpoint, Client.Options.builder().resource(Fakes.RESOURCE)
-                        .expectIdentifier(true).credential(Credential.fromToken(given, keys)).caFile(trusted).build())) {
+                        .expectIdentifier(true).credential(Credential.fromToken(given, proofKey(keys))).caFile(trusted).build())) {
             assertTrue(client.evaluate(ASK).decision());
         }
     }
@@ -521,7 +556,7 @@ class CredentialTest {
             for (Credential credential : List.of(Credential.fromJwtProvider(() -> {
                         asked.incrementAndGet();
                         return issuerJwt("never");
-                    }), Credential.fromToken(given, keys))) {
+                    }), Credential.fromToken(given, proofKey(keys)))) {
                 for (var endpoint : List.of(http.endpoint, grpc.endpoint)) {
                     try (var client = new Client(endpoint, options(authority, credential).build())) {
                         var refusal = assertThrows(Refusal.class, () -> client.evaluate(ASK));
@@ -549,7 +584,7 @@ class CredentialTest {
         String given = accessToken("{\"jkt\":\"" + jkt + "\"}", 600);
         try (var plane = new Fakes.HttpPlane(pki, false, List.of());
                 var client = new Client(plane.endpoint, Client.Options.builder().resource(Fakes.RESOURCE)
-                        .credential(Credential.fromToken(given, keys)).caFile(ca).build())) {
+                        .credential(Credential.fromToken(given, proofKey(keys))).caFile(ca).build())) {
             assertTrue(client.evaluate(ASK).decision());
             assertTrue(client.evaluate(ASK).decision());
             var last = plane.checker.seen.get(plane.checker.seen.size() - 1);
@@ -559,8 +594,8 @@ class CredentialTest {
         }
         var elsewhere = Credential.fromToken(jwt("{\"typ\":\"at+jwt\"}", "{\"aud\":\"permguard://acme.com/global/"
                 + "eu-west-1/data-plane/other\",\"exp\":" + (Instant.now().getEpochSecond() + 600) + ",\"cnf\":{\"jkt\":\""
-                + jkt + "\"}}"), keys);
-        var expired = Credential.fromToken(accessToken("{\"jkt\":\"" + jkt + "\"}", -5), keys);
+                + jkt + "\"}}"), proofKey(keys));
+        var expired = Credential.fromToken(accessToken("{\"jkt\":\"" + jkt + "\"}", -5), proofKey(keys));
         try (var plane = new Fakes.HttpPlane(pki, false, List.of())) {
             for (var refused : Map.of(Refusal.USAGE, elsewhere, Refusal.UNAUTHENTICATED, expired).entrySet()) {
                 try (var client = new Client(plane.endpoint, Client.Options.builder().resource(Fakes.RESOURCE)
@@ -577,10 +612,10 @@ class CredentialTest {
                 jwt("{\"typ\":\"at+jwt\"}", "{\"aud\":\"" + Fakes.RESOURCE + "\",\"cnf\":{\"jkt\":\"" + jkt + "\"}}"),
                 jwt("{\"typ\":\"JWT\"}", "{\"aud\":\"" + Fakes.RESOURCE + "\",\"exp\":1,\"cnf\":{\"jkt\":\"" + jkt + "\"}}"),
                 "opaque-token", "two words")) {
-            assertEquals(Refusal.USAGE, assertThrows(Refusal.class, () -> Credential.fromToken(refused, keys)).code(),
+            assertEquals(Refusal.USAGE, assertThrows(Refusal.class, () -> Credential.fromToken(refused, proofKey(keys))).code(),
                     refused);
         }
-        assertFalse(Credential.fromToken(given, keys).toString().contains(given.substring(0, 10)), "a token is never printed");
+        assertFalse(Credential.fromToken(given, proofKey(keys)).toString().contains(given.substring(0, 10)), "a token is never printed");
         assertThrows(IllegalArgumentException.class, () -> Client.Options.builder().header("Authorization", "Bearer x"));
         assertThrows(IllegalArgumentException.class, () -> Client.Options.builder().header("DPoP", "x"));
     }
@@ -631,22 +666,22 @@ class CredentialTest {
                 + ",\"cnf\":{\"jkt\":\"" + jkt + "\"}}");
         try (var plane = new Fakes.HttpPlane(pki, false, List.of());
                 var client = new Client(plane.endpoint, Client.Options.builder().resource(Fakes.RESOURCE)
-                        .credential(Credential.fromToken(listed, keys)).caFile(ca).build())) {
+                        .credential(Credential.fromToken(listed, proofKey(keys))).caFile(ca).build())) {
             assertTrue(client.evaluate(ASK).decision());
             assertEquals(Fakes.RESOURCE, plane.checker.seen.get(0).claims().path("aud").get(0).asText());
         }
         for (String aud : List.of("", ",\"aud\":[]", ",\"aud\":[\"" + Fakes.RESOURCE + "\",\"other\"]", ",\"aud\":7")) {
             String token = jwt("{\"typ\":\"at+jwt\"}", "{\"exp\":" + exp + aud + ",\"cnf\":{\"jkt\":\"" + jkt + "\"}}");
-            var refusal = assertThrows(Refusal.class, () -> Credential.fromToken(token, keys), aud);
+            var refusal = assertThrows(Refusal.class, () -> Credential.fromToken(token, proofKey(keys)), aud);
             assertEquals(Refusal.USAGE, refusal.code(), aud);
             assertEquals("usage: the token given names no `aud`, the one Plane it is for: a string, or an array of one",
                     refusal.getMessage());
         }
         var request = request("permguard://acme.com/global/eu-west-1/data-plane/other", TokenRequest.Binding.DPOP);
-        var elsewhere = assertThrows(Refusal.class, () -> Credential.fromToken(listed, keys).token(request));
+        var elsewhere = assertThrows(Refusal.class, () -> Credential.fromToken(listed, proofKey(keys)).token(request));
         assertEquals("usage: the token given is not for " + request.resource()
                 + ": its `aud` names another destination", elsewhere.getMessage());
-        var expired = Credential.fromToken(accessToken("{\"jkt\":\"" + jkt + "\"}", -5), keys);
+        var expired = Credential.fromToken(accessToken("{\"jkt\":\"" + jkt + "\"}", -5), proofKey(keys));
         var refusal = assertThrows(Refusal.class, () -> expired.token(request(Fakes.RESOURCE, TokenRequest.Binding.DPOP)));
         assertEquals(Refusal.UNAUTHENTICATED, refusal.code());
         assertEquals("authorization", refusal.errorClass());

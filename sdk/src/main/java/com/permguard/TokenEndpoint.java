@@ -114,11 +114,6 @@ public final class TokenEndpoint {
                     + "the Authority Plane is read: platformEndpoint or " + Client.PLATFORM_ENDPOINT);
         }
         Platform.Document document = platform.document();
-        Identifier destination = Identifier.parse(resource);
-        if (!destination.org().equals(document.org()) || !destination.partition().equals(document.partition())) {
-            throw Refusal.usage(resource + " is not of the partition the Platform Plane serves, "
-                    + document.org() + "/" + document.partition());
-        }
         ProofKey key = binding == TokenRequest.Binding.DPOP ? credential.proofKey() : null;
         if (binding == TokenRequest.Binding.DPOP && key == null) {
             throw Refusal.usage("a DPoP token is bound to the credential's proof key, and it has none");

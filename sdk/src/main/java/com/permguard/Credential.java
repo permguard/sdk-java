@@ -4,7 +4,6 @@
 package com.permguard;
 
 import java.nio.file.Path;
-import java.security.KeyPair;
 import java.security.PrivateKey;
 import java.security.cert.CertificateEncodingException;
 import java.security.cert.CertificateParsingException;
@@ -43,7 +42,7 @@ import java.util.function.Supplier;
  *       <td>{@value #SPIFFE_SOCKET}, {@value #SPIFFE_ID}</td></tr>
  *   <tr><td>JWT of an {@code oidc} source</td><td>{@link #fromJwtFile(Path)}, {@link #fromJwtProvider(Supplier)}</td>
  *       <td>{@value #JWT_FILE}</td></tr>
- *   <tr><td>token given</td><td>{@link #fromToken(String, KeyPair)}, {@link #fromToken(String, Certificate)}</td>
+ *   <tr><td>token given</td><td>{@link #fromToken(String, ProofKey)}, {@link #fromToken(String, Certificate)}</td>
  *       <td>none: given by the caller</td></tr>
  * </table>
  *
@@ -231,10 +230,12 @@ public interface Credential {
     }
 
     /**
-     * A {@code DPoP} token obtained elsewhere, with the key pair its {@code cnf.jkt} names: sent with a
-     * proof of that key, toward TLS listeners, until it expires, never renewed.
+     * A {@code DPoP} token obtained elsewhere, with the {@link ProofKey} its {@code cnf.jkt} names: sent
+     * with a proof of that key, toward TLS listeners, until it expires, never renewed. Where the key
+     * comes from, a file, a key store, a vault or a hardware module, is the caller's:
+     * {@link ProofKey#of(PrivateKey, java.security.PublicKey)} takes it in memory.
      */
-    static Credential fromToken(String token, KeyPair key) {
+    static Credential fromToken(String token, ProofKey key) {
         return GivenToken.dpop(token, key);
     }
 

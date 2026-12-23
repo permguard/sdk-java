@@ -19,10 +19,12 @@ import javax.net.ssl.X509TrustManager;
  * The Platform Plane, where a client learns which Authority Plane the partition uses: its address and
  * the issuer its tokens carry, read from {@code /.well-known/permguard-platform} once at the first
  * call and again every {@code platform.refresh}, five minutes. The Platform Plane is trusted by its
- * DNS name, as every server an application reaches. A document that cannot be read again leaves the
- * one held in force; one that names another Authority Plane is another installation and is never
- * followed: the one held stays, and a warning says why. A new address or issuer of the same
- * Authority Plane is followed at once.
+ * DNS name, as every server an application reaches. The client checks of the document what the
+ * specification asks a client, the same in every Permguard SDK: its {@code version}, 1, and the
+ * Authority Plane's {@code url}, an {@code https://} address, and {@code issuer}; every other member,
+ * the Platform Plane's identifier, the org and partition, the Audit and Inventory Planes, the
+ * infrastructure's sources and the digest, is a Host's and is ignored. A document read is followed at
+ * once; one that cannot be read again, or is refused, leaves the one held in force.
  */
 final class Platform {
     /** {@code platform.refresh}: how long a document read serves before it is read again. */
@@ -33,8 +35,8 @@ final class Platform {
     private static final ObjectMapper JSON =
             new ObjectMapper().configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
 
-    /** What a client reads of the document: the partition and its Authority Plane. */
-    record Document(String org, String partition, Identifier authority, URI url, String issuer) {}
+    /** What a client reads of the document: where its Authority Plane answers, and the issuer of its tokens. */
+    record Document(URI url, String issuer) {}
 
     private final URI endpoint;
     private final HttpClient client;
@@ -75,15 +77,8 @@ final class Platform {
         } catch (Refusal refusal) {
             // A Platform Plane that cannot answer, or answers a document refused, leaves the one held in force.
             if (held == null) throw refusal;
-            LOG.log(System.Logger.Level.WARNING, "the Platform Plane's document could not be read again: the one "
+            LOG.log(System.Logger.Level.WARNING, "the Platform Plane''s document could not be read again: the one "
                     + "held serves: {0}", refusal.getMessage());
-            readAt = now;
-            return held;
-        }
-        if (held != null && (!held.authority().equals(read.authority()) || !held.org().equals(read.org())
-                || !held.partition().equals(read.partition()))) {
-            LOG.log(System.Logger.Level.WARNING, "the Platform Plane now names the Authority Plane {0}, not {1}: "
-                    + "another installation, never followed", read.authority(), held.authority());
             readAt = now;
             return held;
         }
@@ -117,7 +112,10 @@ final class Platform {
         return parse(response.body());
     }
 
-    /** The document of {@code body}, checked: version 1, an Authority Plane of the document's own org and partition. */
+    /**
+     * The document of {@code body}, checked as a client checks it: version 1, the Authority Plane's
+     * {@code url} an {@code https://} address and its {@code issuer} named; every other member ignored.
+     */
     static Document parse(byte[] body) {
         JsonNode document;
         try {
@@ -125,42 +123,24 @@ final class Platform {
         } catch (IOException exception) {
             throw malformed("not JSON");
         }
-        if (document == null || document.path("version").asInt() != 1) throw malformed("not of version 1");
-        String org = document.path("org").asText("");
-        String partition = document.path("partition").asText("");
-        Identifier platform = identifier(document.path("platform").asText(""), "platform-plane");
-        JsonNode authority = document.path("authority");
-        Identifier identifier = identifier(authority.path("identifier").asText(""), "authority-plane");
-        for (Identifier named : new Identifier[] {platform, identifier}) {
-            if (!named.org().equals(org) || !named.partition().equals(partition)) {
-                throw malformed(named + " is not of the document's org and partition");
-            }
+        if (document == null || !document.isObject() || !document.path("version").isIntegralNumber()
+                || document.path("version").asLong() != 1) {
+            throw malformed("not of version 1");
         }
+        JsonNode authority = document.path("authority");
+        if (!authority.isObject()) throw malformed("it names no Authority Plane");
         URI url;
         try {
             url = URI.create(authority.path("url").asText(""));
         } catch (IllegalArgumentException exception) {
-            throw malformed("the Authority Plane's url is not a URL");
+            throw malformed("the Authority Plane's url is not https://");
         }
         if (!"https".equals(url.getScheme()) || url.getHost() == null) {
             throw malformed("the Authority Plane's url is not https://");
         }
-        String issuer = authority.path("issuer").asText("");
-        if (issuer.isEmpty()) throw malformed("the Authority Plane names no issuer");
-        return new Document(org, partition, identifier, url, issuer);
-    }
-
-    private static Identifier identifier(String text, String kind) {
-        Identifier identifier;
-        try {
-            identifier = Identifier.parse(text);
-        } catch (Refusal refusal) {
-            throw malformed("`" + text + "` is not an identifier");
-        }
-        if (!identifier.kind().equals(kind) || identifier.name() != null) {
-            throw malformed(text + " is not the " + kind);
-        }
-        return identifier;
+        JsonNode issuer = authority.path("issuer");
+        if (!issuer.isTextual() || issuer.asText().isEmpty()) throw malformed("the Authority Plane names no issuer");
+        return new Document(url, issuer.asText());
     }
 
     private static Refusal malformed(String why) {

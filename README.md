@@ -208,6 +208,7 @@ The client connects to every Plane itself and reads no proxy, from the environme
 
 The SDK reads a credential, obtains the token itself and renews it before it expires.
 A built-in credential reads, at `PERMGUARD_PLATFORM_ENDPOINT`, the Platform Plane's document, `/.well-known/permguard-platform`: the Authority Plane's address and the issuer its tokens carry, once at the first call and again every five minutes.
+Of the Platform Plane's document the SDK checks what the specification asks a client, the same in every Permguard SDK: its `version`, 1, and the Authority Plane's `url`, an `https://` address, and `issuer`; it ignores every other member, and the address and issuer read apply at once.
 It asks the token at that Authority Plane, for the `resource` the client is given, and the client holds it until a third of its lifetime is left.
 
 | Credential                 | Environment                                                                               | In code                                                                         |
@@ -215,7 +216,7 @@ It asks the token at that Authority Plane, for the `resource` the client is give
 | Certificate                | `PERMGUARD_CREDENTIAL_CERT`, `PERMGUARD_CREDENTIAL_KEY`, and `PERMGUARD_CREDENTIAL_CHAIN` | `Credential.fromFiles(cert, key)`, `fromFiles(cert, key, chain)`                |
 | SPIFFE                     | `PERMGUARD_CREDENTIAL_SPIFFE_SOCKET`, and `PERMGUARD_CREDENTIAL_SPIFFE_ID`                | `Credential.fromSpiffe()`, `fromSpiffe(socket)`, `fromSpiffe(socket, spiffeId)` |
 | JWT of an `oidc` source    | `PERMGUARD_CREDENTIAL_JWT_FILE`                                                           | `Credential.fromJwtFile(path)`, `fromJwtProvider(provider)`                     |
-| Token given, never renewed | none: given by the caller with the key it is bound to                                     | `Credential.fromToken(token, keyPair)`, `fromToken(token, certificate)`         |
+| Token given, never renewed | none: given by the caller with the key it is bound to                                     | `Credential.fromToken(token, proofKey)`, `fromToken(token, certificate)`        |
 
 `Credential.fromEnv()` takes the one credential the environment names, and refuses none, or more than one, with the code `usage`, naming the variables.
 These are the variables a Host and the Permguard CLI read for theirs, the same in every Permguard SDK; `SPIFFE_ENDPOINT_SOCKET` alone is no credential.
@@ -227,7 +228,8 @@ An X.509-SVID is read from the SPIFFE Workload API at `unix:///…` on Linux, or
 Neither is refused `usage`, naming both.
 A JWT file holds one JWT of an `oidc` Identity Source, read when the credential is made, so a missing file or one that holds no JWT is refused then, and again for each token, as its issuer's agent keeps it fresh; a provider is a `Supplier<String>` of the application, asked for each token.
 The JWT is presented at the token endpoint as a client assertion (RFC 7523) with a DPoP proof of a key the credential makes once, in memory; a JWT is spent there, and one already used is refused `invalid_client`, to be replaced.
-A given token is an access token (`typ` `at+jwt`) with an `exp` and an `aud`, a string or an array of one: a `DPoP` one with the key pair of its `cnf.jkt`, or a certificate-bound one with the `Credential.Certificate` of its `cnf.x5t#S256`; any other is refused `usage` when it is given.
+A given token is an access token (`typ` `at+jwt`) with an `exp` and an `aud`, a string or an array of one: a `DPoP` one with the `ProofKey` of its `cnf.jkt`, or a certificate-bound one with the `Credential.Certificate` of its `cnf.x5t#S256`; any other is refused `usage` when it is given.
+Both are objects in memory, never a file's path: where the key comes from, a file, a key store, a vault or a hardware module, is yours, and `ProofKey.of(privateKey, publicKey)` and `new Credential.Certificate(chain, privateKey)` take what you read, as `ProofKey.of(pair.getPrivate(), pair.getPublic())` takes a `KeyPair`.
 Before anything is sent it is refused `usage` when its `aud` is not the `resource`, `usage` when it is certificate-bound and the listener runs TLS, and `unauthenticated` once it has expired.
 A private key or a JWT file is read only as the Permguard CLI reads its credential's files: the reader's own file, named, not linked to, that nobody else may read (`chmod 600`), or a file root owns that its group may only read (`chmod 440`), as an orchestrator mounts a secret; any other is refused, and the refusal says which `chmod` to run.
 On Windows the owner-only rule is the file's access list: the Java and .NET SDKs refuse a file whose access list lets anybody but its owner, SYSTEM and the Administrators read it; the Go, Node, Python and Rust SDKs, whose standard libraries read no access list, do not check it there, and the deployment keeps the file its owner's.
