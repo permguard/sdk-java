@@ -80,6 +80,8 @@ final class GivenToken implements Credential {
 
     static GivenToken certificateBound(String token, Certificate certificate) {
         Objects.requireNonNull(certificate, "certificate");
+        // A certificate names at most one Permguard ID: refused here, when the credential is made.
+        certificate.clientId();
         return new GivenToken(token, Token.Type.BEARER,
                 ProofKey.of(certificate.key(), certificate.leaf().getPublicKey()), certificate);
     }

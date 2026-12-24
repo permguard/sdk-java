@@ -64,6 +64,8 @@ final class Fakes {
     static final String RESOURCE = "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01";
     static final String JWT_BEARER = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer";
     static final String BILLING = "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/workload/billing";
+    /** What the lab's source maps an external PKI's certificate to, named by the PKI's own names alone. */
+    static final String ORDERS = "permguard://acme.com/global/eu-west-1/application/orders";
 
     private Fakes() {}
 
@@ -237,9 +239,13 @@ final class Fakes {
                 subject = BILLING;
             } else {
                 assertTrue(certificate != null, "a certificate on the connection");
-                var uris = certificate.getSubjectAlternativeNames().stream().map(name -> (String) name.get(1)).toList();
-                assertEquals(List.of(form.get("client_id")), uris, "client_id is the certificate's URI SAN");
-                subject = form.get("client_id");
+                var uris = certificate.getSubjectAlternativeNames().stream()
+                        .filter(name -> java.util.Objects.equals(name.get(0), 6)).map(name -> (String) name.get(1)).toList();
+                // A client_id, when sent, is a URI SAN of the certificate; without one, an external PKI's
+                // certificate, the lab's source maps the PKI's own names to orders.
+                String clientId = form.get("client_id");
+                assertTrue(clientId == null || uris.contains(clientId), "client_id is a URI SAN of the certificate");
+                subject = clientId == null ? ORDERS : clientId;
             }
             var cnf = new java.util.LinkedHashMap<String, Object>();
             String type = "Bearer";

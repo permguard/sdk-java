@@ -224,7 +224,10 @@ It asks the token at that Authority Plane, for the `resource` the client is give
 These are the variables a Host and the Permguard CLI read for theirs, the same in every Permguard SDK; `SPIFFE_ENDPOINT_SOCKET` alone is no credential.
 `PERMGUARD_CREDENTIAL_CHAIN` names the intermediates when the certificate chains to its Identity Source's CA through some, and `PERMGUARD_CREDENTIAL_SPIFFE_ID` the SVID to take when the Workload API gives more than one.
 
-A certificate is PEM, its chain after it or in the chain file, and its one URI SAN is the identifier it proves, such as `permguard://acme.com/global/eu-west-1/application/orders`; its key is PEM, PKCS#8 for EC P-256, P-384, Ed25519 and RSA, PKCS#1 for RSA.
+A certificate is PEM, its chain after it or in the chain file; its key is PEM, PKCS#8 for EC P-256, P-384, Ed25519 and RSA, PKCS#1 for RSA.
+Its one `permguard://` URI SAN is the Permguard ID it proves, such as `permguard://acme.com/global/eu-west-1/application/orders`, and its `client_id` at the token endpoint, as an SVID's SPIFFE ID is its.
+A certificate an external PKI names by its own names alone, DNS names or a URI of its own, carries no Permguard ID: it is sent without a `client_id`, and its Identity Source's mapping rules name it at the Authority Plane.
+A certificate naming two Permguard IDs is refused when the credential is made: a credential proves one.
 An X.509-SVID is read from the SPIFFE Workload API at `unix:///…` on Linux, or `tcp://host:port`, and fetched again at half its validity.
 `Credential.fromSpiffe()`, or a `null` socket, reads the Workload API's address from `SPIFFE_ENDPOINT_SOCKET`, as every SPIFFE library does: the code chose SPIFFE, the variable only says where it is.
 Neither is refused `usage`, naming both.

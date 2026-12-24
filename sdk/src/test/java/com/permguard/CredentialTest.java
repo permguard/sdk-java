@@ -990,6 +990,49 @@ class CredentialTest {
         }
     }
 
+    /**
+     * An external PKI, 5. Exchange it for a token (step 4): a certificate an external PKI names by its own
+     * names, DNS names or a URI of its own, is read and asks its token with no {@code client_id}, its source's
+     * rules naming it; one with its {@code permguard://} URI SAN among them sends that Permguard ID; one naming
+     * two Permguard IDs is refused when the credential is made, from its files or given with a token.
+     */
+    @Test
+    void aCertificateSendsAClientIdOnlyWhenItNamesAPermguardId() throws Exception {
+        record Named(List<String> dns, List<String> uris, String clientId) { }
+        var cases = List.of(
+                new Named(List.of("orders.apps.acme.internal"), List.of(), null),
+                new Named(List.of(), List.of("https://id.acme.internal/app/orders"), null),
+                new Named(List.of("orders.acme.com"), List.of("https://id.acme.internal/app/orders", ORDERS), ORDERS),
+                new Named(List.of(), List.of(ORDERS), ORDERS));
+        try (var authority = new Fakes.Authority(pki); var plane = new Fakes.HttpPlane(pki, true, List.of())) {
+            for (int index = 0; index < cases.size(); index++) {
+                var named = cases.get(index);
+                Path[] files = pki.credential(directory, "external-" + index, named.dns(), named.uris(), "EC", 3600);
+                var credential = Credential.fromFiles(files[0], files[1]);
+                assertEquals(named.clientId(), credential.certificate().clientId(), named.toString());
+                try (var client = new Client(plane.endpoint, options(authority, credential).build())) {
+                    assertTrue(client.evaluate(ASK).decision(), named.toString());
+                }
+                assertEquals(index + 1, authority.asks.size(), "one token per certificate");
+                var ask = authority.asks.get(index);
+                assertEquals(named.clientId(), ask.get("client_id"), named.toString());
+                assertEquals("true", ask.get("certificate"), "the certificate goes to /token");
+            }
+        }
+        var keys = Pki.keys("EC");
+        var twice = pki.issue(keys, List.of(), List.of(ORDERS, "permguard://acme.com/global/eu-west-1/application/invoices"), 3600);
+        Path[] files = pki.credential(directory, "twice", List.of(),
+                List.of(ORDERS, "permguard://acme.com/global/eu-west-1/application/invoices"), "EC", 3600);
+        var refused = assertThrows(Refusal.class, () -> Credential.fromFiles(files[0], files[1]));
+        assertEquals(Refusal.USAGE, refused.code());
+        assertTrue(refused.getMessage().contains("names 2 Permguard IDs"), refused.getMessage());
+        var certificate = new Credential.Certificate(List.of(twice, pki.ca), keys.getPrivate());
+        String given = accessToken("{\"x5t#S256\":\"" + Fakes.x5t(twice) + "\"}", 600);
+        refused = assertThrows(Refusal.class, () -> Credential.fromToken(given, certificate));
+        assertEquals(Refusal.USAGE, refused.code());
+        assertTrue(refused.getMessage().contains("names 2 Permguard IDs"), refused.getMessage());
+    }
+
     /** A certificate with its chain in a file of its own: the intermediates follow the certificate on the wire. */
     @Test
     void aChainFileFollowsTheCertificate() throws Exception {
@@ -1003,7 +1046,7 @@ class CredentialTest {
         var shown = credential.certificate();
         assertEquals(2, shown.chain().size(), "the certificate, then its chain");
         assertEquals(pki.ca, shown.chain().get(1));
-        assertEquals(ORDERS, shown.uri());
+        assertEquals(ORDERS, shown.clientId());
         try (var authority = new Fakes.Authority(pki); var plane = new Fakes.HttpPlane(pki, true, List.of());
                 var client = new Client(plane.endpoint, options(authority, credential).build())) {
             assertTrue(client.evaluate(ASK).decision());

@@ -120,8 +120,14 @@ public interface Credential {
             return leaf().getNotBefore().getTime() / 1000;
         }
 
-        /** The certificate's one URI SAN: its {@code client_id} at the token endpoint. */
-        String uri() {
+        /**
+         * Its {@code client_id} at the token endpoint: the Permguard ID its one {@code permguard://} URI SAN
+         * names, or an X.509-SVID's SPIFFE ID, its one URI SAN; {@code null} for a certificate an external
+         * PKI names by its own names, a URI or a DNS name its Identity Source's rules map, which is sent
+         * without one ({@code req1-iam-community.md} An external PKI, 5. Exchange it for a token, step 4).
+         * Refused {@code usage} when it names two Permguard IDs: a credential proves one.
+         */
+        String clientId() {
             var uris = new ArrayList<String>();
             try {
                 var names = leaf().getSubjectAlternativeNames();
@@ -133,20 +139,25 @@ public interface Credential {
             } catch (CertificateParsingException exception) {
                 throw Refusal.usage("the credential's certificate does not read: " + exception.getMessage());
             }
-            if (uris.size() != 1) {
-                throw Refusal.usage("the credential's certificate holds " + uris.size()
-                        + " URI SANs: it holds exactly one, the identifier it proves");
+            var named = uris.stream().filter(uri -> uri.startsWith(Identifier.SCHEME)).toList();
+            if (named.size() > 1) {
+                throw Refusal.usage("the credential's certificate names " + named.size()
+                        + " Permguard IDs as URI SANs: a credential proves one");
             }
-            return uris.get(0);
+            if (named.size() == 1) return named.get(0);
+            if (uris.size() == 1 && uris.get(0).startsWith("spiffe://")) return uris.get(0);
+            return null;
         }
 
-        /** The identifier a refusal names it by: its one URI SAN, else its subject. */
+        /** What a refusal names it by: its {@code client_id}, else its subject. */
         String named() {
             try {
-                return uri();
+                String clientId = clientId();
+                if (clientId != null) return clientId;
             } catch (Refusal notOne) {
-                return leaf().getSubjectX500Principal().getName();
+                // Named by its subject below.
             }
+            return leaf().getSubjectX500Principal().getName();
         }
 
         /** Whether {@code other} is this certificate with this key. */
@@ -182,7 +193,9 @@ public interface Credential {
      * A certificate, its private key and the intermediates up to its source's CA, PEM, read now, so a
      * missing or unreadable file is refused {@code usage} here, and again when any changes; while what is
      * read holds no certificate and its key, as halfway through a replacement, the certificate held serves
-     * until it expires. The certificate's one URI SAN is the identifier it proves; its key is PKCS#8 for
+     * until it expires. The certificate's one {@code permguard://} URI SAN, when it has one, is the
+     * Permguard ID it proves; one an external PKI names by its own names has none, and its source's rules
+     * map it; one naming two Permguard IDs is refused {@code usage}. Its key is PKCS#8 for
      * EC P-256, P-384, Ed25519 and RSA, PKCS#1 for RSA, readable by its owner alone.
      */
     static Credential fromFiles(Path cert, Path key, Path chain) {

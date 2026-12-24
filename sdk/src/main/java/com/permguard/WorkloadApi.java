@@ -135,9 +135,14 @@ final class WorkloadApi implements Credential {
         var chain = Pem.certificates(chosen.getX509Svid().toByteArray());
         if (chain.isEmpty()) throw Refusal.unauthenticated("the SVID " + chosen.getSpiffeId() + " holds no certificate");
         var key = Pem.privateKeyDer(chosen.getX509SvidKey().toByteArray(), chain.get(0));
-        var svid = CertificateFiles.proving(new Certificate(chain, key), "spiffe://");
-        if (!svid.uri().equals(chosen.getSpiffeId())) {
-            throw Refusal.unauthenticated("the SVID's certificate names " + svid.uri() + ", not "
+        var svid = new Certificate(chain, key);
+        // An X.509-SVID names exactly one URI SAN, its SPIFFE ID: its client_id at the token endpoint.
+        String spiffeId = svid.clientId();
+        if (spiffeId == null || !spiffeId.startsWith("spiffe://")) {
+            throw Refusal.usage("the credential's certificate holds exactly one URI SAN, a spiffe:// identifier");
+        }
+        if (!spiffeId.equals(chosen.getSpiffeId())) {
+            throw Refusal.unauthenticated("the SVID's certificate names " + svid.clientId() + ", not "
                     + chosen.getSpiffeId());
         }
         return svid;

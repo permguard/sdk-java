@@ -30,7 +30,8 @@ import javax.net.ssl.X509TrustManager;
  *   <caption>Exchanges</caption>
  *   <tr><th>Exchange</th><th>Client authentication</th><th>Token</th></tr>
  *   <tr><td>{@link #exchangeCertificate()}</td><td>{@code tls_client_auth} (RFC 8705): the connection shows
- *       {@link Credential#certificate()}, {@code client_id} its one URI SAN</td>
+ *       {@link Credential#certificate()}, {@code client_id} its Permguard ID or SPIFFE ID when it names one,
+ *       none when its Identity Source's rules map it</td>
  *       <td>{@code cnf.x5t#S256} of the certificate, or {@code cnf.jkt} with a DPoP proof of
  *       {@link Credential#proofKey()}</td></tr>
  *   <tr><td>{@link #exchangeAssertion(String)}</td><td>{@code private_key_jwt} (RFC 7523): the JWT as a client
@@ -82,10 +83,11 @@ public final class TokenEndpoint {
         if (shown == null) {
             throw Refusal.usage("a certificate is exchanged for a token by showing it, and the credential has none");
         }
-        String clientId = shown.uri();
-        String form = "grant_type=client_credentials&resource=" + encode(resource) + "&client_id=" + encode(clientId);
-        return exchange(form, shown, "the certificate of " + clientId + ": it chains to no active Identity Source its "
-                + "identity admits, is outside its dates, or is revoked");
+        String clientId = shown.clientId();
+        String form = "grant_type=client_credentials&resource=" + encode(resource)
+                + (clientId == null ? "" : "&client_id=" + encode(clientId));
+        return exchange(form, shown, "the certificate of " + shown.named() + ": it chains to no active Identity "
+                + "Source its identity admits, is outside its dates, or is revoked");
     }
 
     /**

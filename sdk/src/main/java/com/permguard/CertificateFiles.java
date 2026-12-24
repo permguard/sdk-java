@@ -18,7 +18,8 @@ import java.util.Objects;
  * unreadable file is refused {@code usage} then, and again when any changes. While what is read holds
  * no certificate and its key, as halfway through a replacement, the certificate held serves until it
  * expires. The
- * certificate's one URI SAN is the identifier it proves; the key is read only when nobody but its
+ * certificate's one {@code permguard://} URI SAN, when it has one, is the Permguard ID it proves, a
+ * certificate an external PKI names by its own names having none; the key is read only when nobody but its
  * owner reads it (SEC-015). Its token is exchanged at the token endpoint by the certificate itself
  * ({@code tls_client_auth}).
  */
@@ -48,7 +49,7 @@ final class CertificateFiles implements Credential {
                 if (chain != null) certificates.addAll(read(chain, "chain"));
                 X509Certificate leaf = certificates.get(0);
                 read = proving(new Certificate(certificates,
-                        Pem.privateKey(Secrets.read(key, "the private key"), leaf)), Identifier.SCHEME);
+                        Pem.privateKey(Secrets.read(key, "the private key"), leaf)));
             } catch (Refusal unusable) {
                 // Files halfway through their replacement: the certificate held serves until it expires,
                 // and they are read again on the next ask.
@@ -75,13 +76,13 @@ final class CertificateFiles implements Credential {
         return request.endpoint().exchangeCertificate();
     }
 
-    /** {@code certificate}, whose one URI SAN is an identifier of {@code scheme}: {@code permguard://} or {@code spiffe://}. */
-    static Certificate proving(Certificate certificate, String scheme) {
-        String uri = certificate.uri();
-        if (!uri.startsWith(scheme)) {
-            throw Refusal.usage("the credential's certificate holds exactly one URI SAN, a " + scheme + " identifier");
-        }
-        if (scheme.equals(Identifier.SCHEME)) Identifier.parse(uri);
+    /**
+     * {@code certificate}, naming at most one Permguard ID as a URI SAN, an identifier when it names one;
+     * a certificate an external PKI names by its own names, which its source's rules map, names none.
+     */
+    static Certificate proving(Certificate certificate) {
+        String clientId = certificate.clientId();
+        if (clientId != null && clientId.startsWith(Identifier.SCHEME)) Identifier.parse(clientId);
         return certificate;
     }
 

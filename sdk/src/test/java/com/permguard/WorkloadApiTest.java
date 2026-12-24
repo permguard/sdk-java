@@ -110,7 +110,7 @@ class WorkloadApiTest {
             var refusal = assertThrows(Refusal.class,
                     () -> new WorkloadApi(socket, null, java.time.Duration.ofSeconds(5)).certificate());
             assertEquals(Refusal.USAGE, refusal.code());
-            assertEquals(CHECKOUT, new WorkloadApi(socket, CHECKOUT, java.time.Duration.ofSeconds(5)).certificate().uri());
+            assertEquals(CHECKOUT, new WorkloadApi(socket, CHECKOUT, java.time.Duration.ofSeconds(5)).certificate().clientId());
             assertEquals(Refusal.UNAUTHENTICATED, assertThrows(Refusal.class, () -> new WorkloadApi(socket,
                     "spiffe://acme.com/ns/none", java.time.Duration.ofSeconds(5)).certificate()).code());
         } finally {

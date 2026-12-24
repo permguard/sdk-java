@@ -118,8 +118,14 @@ final class Pki {
 
     /** A credential of {@code identifier}, written as a certificate file and an owner-only key file. */
     Path[] credential(Path directory, String name, String identifier, String algorithm, long seconds) throws Exception {
+        return credential(directory, name, List.of(), List.of(identifier), algorithm, seconds);
+    }
+
+    /** The same, the certificate naming {@code dns} and {@code uris} as its SANs. */
+    Path[] credential(Path directory, String name, List<String> dns, List<String> uris, String algorithm, long seconds)
+            throws Exception {
         var keys = keys(algorithm);
-        var certificate = issue(keys, List.of(), List.of(identifier), seconds);
+        var certificate = issue(keys, dns, uris, seconds);
         Path cert = directory.resolve(name + ".pem");
         Path key = directory.resolve(name + ".key");
         Files.writeString(cert, pem(certificate) + pem(ca));
