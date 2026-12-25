@@ -85,7 +85,7 @@ fi
 
 [[ "$step" == setup ]] || { echo "prepare, serve or setup, not $step" >&2; exit 2; }
 
-id="permguard://localhost/global/local"
+id="permguard://cluster.local/global/default"
 cat > "$work/request.json" <<'JSON'
 {"zone":"e2e","ledger":"policies","subject":{"type":"User","id":"alice"},"action":{"name":"read"},"resource":{"type":"Document","id":"d"}}
 JSON
