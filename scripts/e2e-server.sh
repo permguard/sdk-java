@@ -11,11 +11,11 @@
 #   scripts/e2e-server.sh prepare <dir>   the binaries and both configurations
 #   scripts/e2e-server.sh serve <dir>     both servers, in the foreground
 #   scripts/e2e-server.sh setup <dir>     once they answer, in each: a ledger `e2e/policies` of the tenant
-#                                         `application` that permits `User:alice` to `read` and nothing
-#                                         else, the workload `sdk` of that tenant, proved by a certificate
-#                                         of the server's development CA (the Identity Source `local`) and
-#                                         given `evaluator` on every data plane; then `<dir>/e2e.env`, the
-#                                         variables DataPlaneE2E reads
+#                                         `platform` that permits `User:alice` to `read` and nothing
+#                                         else, the workload `sdk` of that tenant, of type `application`,
+#                                         proved by a certificate of the server's development CA (the
+#                                         Identity Source `local`) and given `evaluator` on every data
+#                                         plane; then `<dir>/e2e.env`, the variables DataPlaneE2E reads
 #
 # The binaries come from PERMGUARD_BIN when it names a directory holding `permguard-all-in-one` and
 # `permguard`; otherwise from the release PERMGUARD_CONTRACT names, when it is a tag; otherwise they
@@ -85,11 +85,11 @@ fi
 
 [[ "$step" == setup ]] || { echo "prepare, serve or setup, not $step" >&2; exit 2; }
 
-id="permguard://cluster.local/global/default"
+id="permguard://cluster.local/global/local-region/platform"
 cat > "$work/request.json" <<'JSON'
 {"zone":"e2e","ledger":"policies","subject":{"type":"User","id":"alice"},"action":{"name":"read"},"resource":{"type":"Document","id":"d"}}
 JSON
-echo "E2E_RESOURCE=$id/data-plane/local" > "$work/e2e.env"
+echo "E2E_RESOURCE=$id/data-plane/default" > "$work/e2e.env"
 
 for name in "${servers[@]}"; do
   shift="$(shift_of "$name")"
@@ -101,7 +101,7 @@ for name in "${servers[@]}"; do
   (
     export HOME="$dir/home" PERMGUARD_CONFIG="$dir/home/cli.yml"
     export PERMGUARD_PLATFORM_ENDPOINT="$platform" PERMGUARD_PLATFORM="$id/platform-plane"
-    export PERMGUARD_CONTROL_PLANE="$id/control-plane/local" PERMGUARD_CONTROL_PLANE_ENDPOINT="$control"
+    export PERMGUARD_CONTROL_PLANE="$id/control-plane/default" PERMGUARD_CONTROL_PLANE_ENDPOINT="$control"
     pg() { "$work/bin/permguard" --platform-anchor "$tls/ca.pem" --tls-ca-file "$tls/ca.pem" "$@" < /dev/null; }
     as() { local who="$1"; shift; pg --credential-cert "$tls/$who.pem" --credential-key "$tls/$who.key" "$@"; }
 
@@ -120,8 +120,8 @@ for name in "${servers[@]}"; do
     # The administrator creates the zone, the developer the ledger and its policies, as the
     # specification's development people do (What goes away); the administrator makes the workload
     # `sdk` and its permission.
-    as administrator authority identities permissions attach administrator --tenant administration \
-      --resource "$id/control-plane/local" --permission "zone-manager@plane/control/*" > /dev/null
+    as administrator authority identities permissions attach administrator \
+      --resource "$id/control-plane/default" --permission "zone-manager@plane/control/*" > /dev/null
     rm -rf "$dir/home/.permguard/cli/tokens" "$dir/home/tokens"
     as administrator zones create e2e > /dev/null
     as developer ledgers create policies --zone e2e > /dev/null
@@ -138,16 +138,16 @@ permit (
     resource
 );
 CEDAR
-      as developer remote add origin "$id/control-plane/local" --url "$control" > /dev/null
-      identity="$(as developer checkout origin/tenants/application/profile/native/zones/e2e/ledgers/policies 2>&1 \
+      as developer remote add origin "$id/control-plane/default" --url "$control" > /dev/null
+      identity="$(as developer checkout origin/tenants/platform/profile/native/zones/e2e/ledgers/policies 2>&1 \
         | grep -o 'accept-identity sha256:[0-9a-f]*' | head -1 | cut -d' ' -f2 || true)"
-      as developer checkout origin/tenants/application/profile/native/zones/e2e/ledgers/policies \
+      as developer checkout origin/tenants/platform/profile/native/zones/e2e/ledgers/policies \
         --accept-identity "$identity" > /dev/null
       as developer apply -m "e2e policies" > /dev/null
     )
     # The workload's certificate, signed by the development CA the Identity Source `local` holds: its
     # one SAN URI the workload's Permguard ID, its key P-256 PKCS#8 and its owner's alone.
-    workload="$id/authority-plane/tenants/application/workload/sdk"
+    workload="$id/identity-pool/default/workload/sdk"
     (
       umask 077
       openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$dir/sdk.key" 2> /dev/null
@@ -157,14 +157,14 @@ CEDAR
       "$workload" > "$dir/sdk.ext"
     openssl x509 -req -in "$dir/sdk.csr" -CA "$tls/ca.pem" -CAkey "$tls/ca.key" -CAcreateserial -days 1 \
       -extfile "$dir/sdk.ext" -out "$dir/sdk.pem" 2> /dev/null
-    as administrator authority identities create sdk --tenant application --source local --subject "$workload" > /dev/null
-    as administrator authority identities permissions attach sdk --tenant application \
-      --resource "$id/data-plane/" --permission "evaluator@plane/data/tenant/application/profile/native/*" > /dev/null
+    as administrator authority identities create sdk --type application --source local --subject "$workload" > /dev/null
+    as administrator authority identities permissions attach sdk \
+      --resource "$id/data-plane/" --permission "evaluator@plane/data/tenant/platform/profile/native/*" > /dev/null
 
     # Served once the data plane mirrored the ledger: alice's read is permitted to the developer, whose
     # certificate the mutual-TLS listener asks.
     for _ in $(seq 1 120); do
-      if as developer --data-plane "$id/data-plane/local" --data-endpoint "https://$data" \
+      if as developer --data-plane "$id/data-plane/default" --data-endpoint "https://$data" \
         check --ignore-workspace -f "$work/request.json" 2>/dev/null | grep -q "Permitted"; then
         exit 0
       fi

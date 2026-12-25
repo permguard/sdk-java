@@ -94,7 +94,7 @@ A ledger whose manifest declares other profiles is asked with the profile's name
 | Builder method          | What it says                                                            |
 | ----------------------- | ----------------------------------------------------------------------- |
 | `builder(zone, ledger)` | the ledger whose policies decide, in its zone                           |
-| `tenant`                | the tenant the zone belongs to; `application` when left out             |
+| `tenant`                | the zone's tenant, `platform` or an Account ID; `platform` if left out  |
 | `profile`               | the profile of the ledger's manifest that selects the partitions to run |
 | `subject`               | who asks: a type and an id, with optional properties                    |
 | `resource`              | what is acted on: a type and an id, with optional properties            |
@@ -176,7 +176,7 @@ An explicit empty map replaces them with no inputs, and the SDK keeps that diffe
 ```java
 var options = Client.Options.builder()
         .timeout(Duration.ofSeconds(5))
-        .resource("permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01")
+        .resource("permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01")
         .credential(Credential.fromEnv())
         .build();
 
@@ -225,7 +225,7 @@ These are the variables a Host and the Permguard CLI read for theirs, the same i
 `PERMGUARD_CREDENTIAL_CHAIN` names the intermediates when the certificate chains to its Identity Source's CA through some, and `PERMGUARD_CREDENTIAL_SPIFFE_ID` the SVID to take when the Workload API gives more than one.
 
 A certificate is PEM, its chain after it or in the chain file; its key is PEM, PKCS#8 for EC P-256, P-384, Ed25519 and RSA, PKCS#1 for RSA.
-Its one `permguard://` URI SAN is the Permguard ID it proves, such as `permguard://acme.com/global/eu-west-1/application/orders`, and its `client_id` at the token endpoint, as an SVID's SPIFFE ID is its.
+Its one `permguard://` URI SAN is the Permguard ID it proves, such as `permguard://acme.com/global/eu-west-1/platform/identity-pool/default/application/orders`, and its `client_id` at the token endpoint, as an SVID's SPIFFE ID is its.
 A certificate an external PKI names by its own names alone, DNS names or a URI of its own, carries no Permguard ID: it is sent without a `client_id`, and its Identity Source's mapping rules name it at the Authority Plane.
 A certificate naming two Permguard IDs is refused when the credential is made: a credential proves one.
 An X.509-SVID is read from the SPIFFE Workload API at `unix:///…` on Linux, or `tcp://host:port`, and fetched again at half its validity.
@@ -331,18 +331,35 @@ See the [Authority Plane](https://docs.permguard.com/how-it-works/authority-plan
 ## Identifiers, references and selectors
 
 `Identifier`, `Prefix`, `Reference`, `Resource` and `Selector` read and write Permguard's names in their one canonical form, and refuse any other spelling with the code `invalid_argument`, or `invalid_selector` for a selector.
+A Permguard ID is `permguard://{org}/{partition}/{region}/{tenant}/{kind}[/{name}[/{object-kind}/{id}]]`: the tenant, always the fourth segment, is `platform` or an Account ID of 16 digits, and the kind the fifth.
+The refusal of an identifier, a prefix, a reference, a name or a SPIFFE ID also says why, `refusal.reason()`, by the token Permguard names it by, such as `no_tenant` for a text of the form before Permguard IDs.
 
 ```java
 var reference = Reference.parse(
-        "permguard://acme.com/global/eu-west-1/control-plane/billing/tenants/application/profile/native/zones/delivery");
-var selector = Selector.parse("plane/data/tenant/application/profile/native/*");
+        "permguard://acme.com/global/eu-west-1/platform/control-plane/billing/tenants/platform/profile/native/zones/delivery");
+var selector = Selector.parse("plane/data/tenant/platform/profile/native/*");
 boolean covered = selector.covers(Resource.parse(
-        "plane/data/tenant/application/profile/native/zone/0198f2aa-0000-7000-8000-000000000010"));
+        "plane/data/tenant/platform/profile/native/zone/0198f2aa-0000-7000-8000-000000000010"));
 ```
 
+The parts of an identifier are typed: its `Scope`, `{org}/{partition}/{region}`, its `Tenant`, its `Kind`, its `Name`, and below an identity pool its `ObjectKind` and its id.
+A name is a UUID v7 or a chosen name, `[a-z0-9]`, then `[a-z0-9-]`, 1 to 63 characters, ending with a letter or a digit; a server generates a resource's name, so the SDK reads names and makes none.
+A singleton, the Platform, Authority or Tenant Plane, has no name; every other kind always has one, `default` in the configurations Permguard ships.
+The constructors check what the parser checks, and an identifier maps to its SPIFFE ID and back:
+
+```java
+var scope = new Scope("acme.com", "global", "eu-west-1");
+var billing = Identifier.poolObject(scope, Tenant.PLATFORM, Name.parse("default"), ObjectKind.WORKLOAD,
+        Name.parse("billing"));
+// permguard://acme.com/global/eu-west-1/platform/identity-pool/default/workload/billing
+var plane = Identifier.instance(scope, Tenant.PLATFORM, Kind.CONTROL_PLANE, Name.parse("default"));
+// spiffe://acme.com/global/eu-west-1/platform/control-plane/default
+String spiffe = plane.toSpiffe();
+```
+
+An identity pool holds identities, workloads, applications and Identity Sources, and the object kinds of Permguard Enterprise, which the parser reads too.
 Below the tenant, a Control or Data Plane's resource sits in the resource profile `profile/native`, the only one: another profile, none where a zone follows, or `profile/*` is refused, never read as `native`.
-A principal is `identity`, a person, or `workload`, a tenant's automation: `permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/workload/billing`; any other principal is refused.
-The SDK reads the shared vectors of Permguard's contracts, `identifiers.json`, `selectors.json` and `dpop.json`, in its tests.
+The SDK reads the shared vectors of Permguard's contracts, `identifiers.json`, `selectors.json` and `dpop.json`, in its tests: every identifier, prefix, reference, name and SPIFFE ID they accept or refuse, with its reason, and every construction.
 
 ## Compatibility
 
@@ -376,7 +393,7 @@ With `PERMGUARD_DATA_PLANE`, the data plane's identifier, it proves itself with 
 
 Maven generates the protobuf and gRPC sources from the checked-in native v1 contract at every build.
 `sdk/src/main/proto/permguard/data/v1/pdp.proto` is the canonical contract of the Permguard `PERMGUARD_CONTRACT` names, with the Java options added; `bash scripts/check-contract.sh` checks it and the shared vectors.
-`scripts/e2e-server.sh` runs that Permguard twice, from `PERMGUARD_BIN`, its release or its source, with its `config.local-tls.yml` and its `config.local-mtls.yml`, each with a ledger and a workload, `…/tenants/application/workload/sdk`, its certificate signed by the development CA, the end-to-end test asks; it sets them up with the CLI's `permguard authority identities` commands:
+`scripts/e2e-server.sh` runs that Permguard twice, from `PERMGUARD_BIN`, its release or its source, with its `config.local-tls.yml` and its `config.local-mtls.yml`, each with a ledger and a workload, `…/platform/identity-pool/default/workload/sdk`, its certificate signed by the development CA, the end-to-end test asks; it sets them up with the CLI's `permguard authority identities` commands:
 
 ```bash
 scripts/e2e-server.sh prepare /tmp/permguard
