@@ -330,7 +330,7 @@ See the [Authority Plane](https://docs.permguard.com/how-it-works/authority-plan
 
 ## Identifiers, references and selectors
 
-`Identifier`, `Prefix`, `Reference`, `Resource` and `Selector` read and write Permguard's names in their one canonical form, and refuse any other spelling with the code `invalid_argument`, or `invalid_selector` for a selector.
+`PermguardId`, `PermguardIdPrefix`, `Reference`, `Resource` and `Selector` read and write Permguard's names in their one canonical form, and refuse any other spelling with the code `invalid_argument`, or `invalid_selector` for a selector.
 A Permguard ID is `permguard://{org}/{partition}/{region}/{tenant}/{kind}[/{name}[/{object-kind}/{id}]]`: the tenant, always the fourth segment, is `platform` or an Account ID of 16 digits, and the kind the fifth.
 The refusal of an identifier, a prefix, a reference, a name or a SPIFFE ID also says why, `refusal.reason()`, by the token Permguard names it by, such as `no_tenant` for a text of the form before Permguard IDs.
 
@@ -349,10 +349,10 @@ The constructors check what the parser checks, and an identifier maps to its SPI
 
 ```java
 var scope = new Scope("acme.com", "global", "eu-west-1");
-var billing = Identifier.poolObject(scope, Tenant.PLATFORM, Name.parse("default"), ObjectKind.WORKLOAD,
+var billing = PermguardId.poolObject(scope, Tenant.PLATFORM, Name.parse("default"), ObjectKind.WORKLOAD,
         Name.parse("billing"));
 // permguard://acme.com/global/eu-west-1/platform/identity-pool/default/workload/billing
-var plane = Identifier.instance(scope, Tenant.PLATFORM, Kind.CONTROL_PLANE, Name.parse("default"));
+var plane = PermguardId.instance(scope, Tenant.PLATFORM, Kind.CONTROL_PLANE, Name.parse("default"));
 // spiffe://acme.com/global/eu-west-1/platform/control-plane/default
 String spiffe = plane.toSpiffe();
 ```

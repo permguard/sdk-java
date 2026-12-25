@@ -82,7 +82,7 @@ final class CertificateFiles implements Credential {
      */
     static Certificate proving(Certificate certificate) {
         String clientId = certificate.clientId();
-        if (clientId != null && clientId.startsWith(Identifier.SCHEME)) Identifier.parse(clientId);
+        if (clientId != null && clientId.startsWith(PermguardId.SCHEME)) PermguardId.parse(clientId);
         return certificate;
     }
 

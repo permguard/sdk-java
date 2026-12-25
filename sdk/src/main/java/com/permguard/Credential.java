@@ -139,7 +139,7 @@ public interface Credential {
             } catch (CertificateParsingException exception) {
                 throw Refusal.usage("the credential's certificate does not read: " + exception.getMessage());
             }
-            var named = uris.stream().filter(uri -> uri.startsWith(Identifier.SCHEME)).toList();
+            var named = uris.stream().filter(uri -> uri.startsWith(PermguardId.SCHEME)).toList();
             if (named.size() > 1) {
                 throw Refusal.usage("the credential's certificate names " + named.size()
                         + " Permguard IDs as URI SANs: a credential proves one");

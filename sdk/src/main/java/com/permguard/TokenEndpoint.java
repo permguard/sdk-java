@@ -117,7 +117,7 @@ public final class TokenEndpoint {
         }
         Platform.Document document = platform.document();
         // Planes work together only inside one partition: no credential goes toward another installation.
-        Identifier destination = Identifier.parse(resource);
+        PermguardId destination = PermguardId.parse(resource);
         if (!destination.org().equals(document.org()) || !destination.partition().equals(document.partition())) {
             throw Refusal.usage("the resource " + resource + " is not of the Platform Plane's partition, "
                     + document.org() + "/" + document.partition() + ": its tokens would be asked of another installation");

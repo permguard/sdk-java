@@ -38,7 +38,7 @@ public final class Name {
     /** The name {@code text} is, or {@link Grammar.Invalid} with why it is none. */
     static Name read(String text) {
         Grammar.check(text != null, Reason.NAME);
-        Grammar.check(Grammar.bytes(text) <= Identifier.MAX_BYTES, Reason.TOO_LONG);
+        Grammar.check(Grammar.bytes(text) <= PermguardId.MAX_BYTES, Reason.TOO_LONG);
         Grammar.check(!text.equals(Grammar.TENANTS), Reason.TENANTS_NAME);
         if (Grammar.uuidShaped(text)) {
             Grammar.check(Grammar.isUuidV7(text), Reason.NAME_UUID);

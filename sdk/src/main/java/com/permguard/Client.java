@@ -71,7 +71,7 @@ public final class Client implements AutoCloseable {
                 ? Tls.defaultTrust() : Tls.trust(options.caFile);
         String resource = options.resource;
         if (resource != null) {
-            Identifier identifier = Identifier.parse(resource);
+            PermguardId identifier = PermguardId.parse(resource);
             if (identifier.kind() != Kind.DATA_PLANE) {
                 throw new Refusal("validation", Refusal.INVALID_ARGUMENT,
                         resource + ": a client asks a data plane, whose identifier is the resource", null, null, null);

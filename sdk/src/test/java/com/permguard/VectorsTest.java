@@ -78,7 +78,7 @@ class VectorsTest {
     @Test
     void everyKindAndObjectKindIsTheVectorsOwn() throws Exception {
         JsonNode vectors = vectors("identifiers.json");
-        assertEquals(Identifier.MAX_BYTES, vectors.get("max_bytes").asInt());
+        assertEquals(PermguardId.MAX_BYTES, vectors.get("max_bytes").asInt());
         var kinds = new ArrayList<String>();
         for (JsonNode entry : vectors.get("kinds")) {
             String name = entry.get("kind").asText();
@@ -113,7 +113,7 @@ class VectorsTest {
         JsonNode vectors = vectors("identifiers.json");
         for (JsonNode entry : vectors.get("identifiers").get("accepted")) {
             String input = entry.get("text").asText();
-            var identifier = Identifier.parse(input);
+            var identifier = PermguardId.parse(input);
             assertEquals(input, identifier.toString());
             assertEquals(text(entry, "org"), identifier.org(), input);
             assertEquals(text(entry, "partition"), identifier.partition(), input);
@@ -125,17 +125,17 @@ class VectorsTest {
             assertEquals(text(entry, "object_kind"), string(identifier.objectKind()), input);
             assertEquals(text(entry, "object_id"), string(identifier.objectId()), input);
             assertEquals(text(entry, "parent"), string(identifier.parent()), input);
-            assertEquals(identifier, Identifier.parse(input));
+            assertEquals(identifier, PermguardId.parse(input));
             // The SPIFFE ID, both ways.
             assertEquals(text(entry, "spiffe"), identifier.toSpiffe(), input);
-            assertEquals(identifier, Identifier.fromSpiffe(text(entry, "spiffe")), input);
+            assertEquals(identifier, PermguardId.fromSpiffe(text(entry, "spiffe")), input);
         }
-        refusedForTheirReason(vectors, "identifiers", Identifier::parse);
+        refusedForTheirReason(vectors, "identifiers", PermguardId::parse);
     }
 
     @Test
     void spiffeIdsOfNoPermguardIdAreRefusedForTheirReason() throws Exception {
-        refusedForTheirReason(vectors("identifiers.json"), "spiffe", Identifier::fromSpiffe);
+        refusedForTheirReason(vectors("identifiers.json"), "spiffe", PermguardId::fromSpiffe);
     }
 
     @Test
@@ -143,19 +143,19 @@ class VectorsTest {
         JsonNode vectors = vectors("identifiers.json");
         for (JsonNode entry : vectors.get("prefixes").get("accepted")) {
             String input = entry.get("text").asText();
-            var prefix = Prefix.parse(input);
+            var prefix = PermguardIdPrefix.parse(input);
             assertEquals(input, prefix.toString());
             assertEquals(text(entry, "org"), prefix.org(), input);
             assertEquals(text(entry, "partition"), prefix.partition(), input);
             assertEquals(strings(entry.get("segments")), prefix.segments(), input);
             for (JsonNode covered : entry.get("covers")) {
-                assertTrue(prefix.covers(Identifier.parse(covered.asText())), input + " covers " + covered);
+                assertTrue(prefix.covers(PermguardId.parse(covered.asText())), input + " covers " + covered);
             }
             for (JsonNode other : entry.get("covers_not")) {
-                assertFalse(prefix.covers(Identifier.parse(other.asText())), input + " covers not " + other);
+                assertFalse(prefix.covers(PermguardId.parse(other.asText())), input + " covers not " + other);
             }
         }
-        refusedForTheirReason(vectors, "prefixes", Prefix::parse);
+        refusedForTheirReason(vectors, "prefixes", PermguardIdPrefix::parse);
     }
 
     @Test
@@ -184,7 +184,7 @@ class VectorsTest {
         for (JsonNode entry : construction.get("accepted")) {
             var made = construct(scope, entry);
             assertEquals(entry.get("text").asText(), made.toString(), entry.toString());
-            assertEquals(Identifier.parse(entry.get("text").asText()), made, entry.toString());
+            assertEquals(PermguardId.parse(entry.get("text").asText()), made, entry.toString());
         }
         assertFalse(construction.get("refused").isEmpty());
         for (JsonNode entry : construction.get("refused")) {
@@ -195,14 +195,14 @@ class VectorsTest {
     }
 
     /** What the constructor a construction vector names makes of its parts, each read by its own parser. */
-    private static Identifier construct(Scope scope, JsonNode entry) {
+    private static PermguardId construct(Scope scope, JsonNode entry) {
         Tenant tenant = Tenant.parse(entry.has("tenant") ? entry.get("tenant").asText() : "platform");
         return switch (entry.get("constructor").asText()) {
-            case "singleton" -> Identifier.singleton(scope, Kind.of(entry.get("kind").asText()));
-            case "instance" -> Identifier.instance(scope, tenant, Kind.of(entry.get("kind").asText()),
+            case "singleton" -> PermguardId.singleton(scope, Kind.of(entry.get("kind").asText()));
+            case "instance" -> PermguardId.instance(scope, tenant, Kind.of(entry.get("kind").asText()),
                     Name.parse(entry.get("name").asText()));
-            case "identity_pool" -> Identifier.identityPool(scope, tenant, Name.parse(entry.get("pool").asText()));
-            case "pool_object" -> Identifier.poolObject(scope, tenant, Name.parse(entry.get("pool").asText()),
+            case "identity_pool" -> PermguardId.identityPool(scope, tenant, Name.parse(entry.get("pool").asText()));
+            case "pool_object" -> PermguardId.poolObject(scope, tenant, Name.parse(entry.get("pool").asText()),
                     ObjectKind.of(entry.get("object_kind").asText()), Name.parse(entry.get("id").asText()));
             default -> throw new AssertionError(entry + " names no constructor");
         };
@@ -213,7 +213,7 @@ class VectorsTest {
     void eachFormIsRefusedWhereAnotherIsExpected() throws Exception {
         JsonNode vectors = vectors("identifiers.json");
         Map<String, Function<String, Object>> parsers = Map.of(
-                "identifiers", Identifier::parse, "prefixes", Prefix::parse, "references", Reference::parse);
+                "identifiers", PermguardId::parse, "prefixes", PermguardIdPrefix::parse, "references", Reference::parse);
         for (var section : parsers.keySet()) {
             for (JsonNode entry : vectors.get(section).get("accepted")) {
                 for (var other : parsers.entrySet()) {
@@ -295,7 +295,7 @@ class VectorsTest {
         assertNull(parsed.ledger());
         // Identifiers, `sub` and `aud` among them, carry no profile.
         try {
-            Identifier.parse("permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01/profile/native");
+            PermguardId.parse("permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01/profile/native");
             fail("an identifier carries no profile");
         } catch (Refusal refusal) {
             assertEquals(Refusal.INVALID_ARGUMENT, refusal.code());

@@ -18,9 +18,9 @@ import java.util.Objects;
  * The tenant is always the fourth segment, {@code platform} or an Account ID, and the kind the fifth.
  * Any other spelling is refused, never normalised: {@link #parse} throws a {@link Refusal} of code
  * {@link Refusal#INVALID_ARGUMENT} whose {@link Refusal#reason()} says why. The constructors check what
- * the parser checks, so every {@code Identifier} is valid.
+ * the parser checks, so every {@code PermguardId} is valid.
  */
-public final class Identifier {
+public final class PermguardId {
     /** The scheme of every Permguard ID, prefix and reference. */
     public static final String SCHEME = "permguard://";
     /** The scheme of the SPIFFE ID a Permguard ID maps to. */
@@ -36,7 +36,7 @@ public final class Identifier {
     private final ObjectKind objectKind;
     private final Name objectId;
 
-    private Identifier(Scope scope, Tenant tenant, Kind kind, Name name, ObjectKind objectKind, Name objectId) {
+    private PermguardId(Scope scope, Tenant tenant, Kind kind, Name name, ObjectKind objectKind, Name objectId) {
         this.scope = scope;
         this.tenant = tenant;
         this.kind = kind;
@@ -47,7 +47,7 @@ public final class Identifier {
     }
 
     /** The Permguard ID {@code text} names, refused {@code invalid_argument} unless it is in canonical form. */
-    public static Identifier parse(String text) {
+    public static PermguardId parse(String text) {
         try {
             String[] split = Grammar.split(text, SCHEME, Reason.SCHEME);
             String path = split[1];
@@ -64,7 +64,7 @@ public final class Identifier {
      * Permguard ID's path under the trust domain {@code {org}}. Any other SPIFFE ID is refused: it maps to
      * a Permguard ID only through an Identity Source's rules.
      */
-    public static Identifier fromSpiffe(String text) {
+    public static PermguardId fromSpiffe(String text) {
         String noun = "the SPIFFE ID of a Permguard ID";
         if (text != null && Grammar.bytes(text) > MAX_BYTES) throw Grammar.refused(noun, text, Reason.TOO_LONG);
         if (text == null || !text.startsWith(SPIFFE_SCHEME)) {
@@ -78,7 +78,7 @@ public final class Identifier {
     }
 
     /** A singleton of {@code scope}, the tenant {@code platform}'s: the Platform, Authority or Tenant Plane. */
-    public static Identifier singleton(Scope scope, Kind kind) {
+    public static PermguardId singleton(Scope scope, Kind kind) {
         return assemble(scope, Tenant.PLATFORM, kind, null, null, null);
     }
 
@@ -87,17 +87,17 @@ public final class Identifier {
      * or an identity pool. Refused for a singleton, for a kind only {@code platform} has under an Account
      * ID, and for a Host's name that is not a UUID v7.
      */
-    public static Identifier instance(Scope scope, Tenant tenant, Kind kind, Name name) {
+    public static PermguardId instance(Scope scope, Tenant tenant, Kind kind, Name name) {
         return assemble(scope, tenant, kind, name, null, null);
     }
 
     /** The identity pool {@code pool} of {@code tenant}: every tenant has pools. */
-    public static Identifier identityPool(Scope scope, Tenant tenant, Name pool) {
+    public static PermguardId identityPool(Scope scope, Tenant tenant, Name pool) {
         return assemble(scope, tenant, Kind.IDENTITY_POOL, pool, null, null);
     }
 
     /** The object {@code id} of kind {@code objectKind} in the pool {@code pool} of {@code tenant}. */
-    public static Identifier poolObject(Scope scope, Tenant tenant, Name pool, ObjectKind objectKind, Name id) {
+    public static PermguardId poolObject(Scope scope, Tenant tenant, Name pool, ObjectKind objectKind, Name id) {
         return assemble(scope, tenant, Kind.IDENTITY_POOL, pool, objectKind, id);
     }
 
@@ -128,8 +128,8 @@ public final class Identifier {
     public Name objectId() { return objectId; }
 
     /** The identifier this one lies below: a pool object's pool; {@code null} for any other. */
-    public Identifier parent() {
-        return objectKind == null ? null : new Identifier(scope, tenant, kind, name, null, null);
+    public PermguardId parent() {
+        return objectKind == null ? null : new PermguardId(scope, tenant, kind, name, null, null);
     }
 
     @Override
@@ -137,14 +137,14 @@ public final class Identifier {
 
     @Override
     public boolean equals(Object other) {
-        return other instanceof Identifier identifier && identifier.text.equals(text);
+        return other instanceof PermguardId identifier && identifier.text.equals(text);
     }
 
     @Override
     public int hashCode() { return text.hashCode(); }
 
     /** The identifier of {@code org} whose segments after it are {@code segments}, or {@link Grammar.Invalid}. */
-    static Identifier of(String org, String[] segments) {
+    static PermguardId of(String org, String[] segments) {
         Grammar.check(segments.length >= 3, Reason.SHAPE);
         Grammar.check(Grammar.isPartition(segments[0]), Reason.PARTITION);
         Grammar.check(Grammar.isSegment(segments[1]), Reason.SEGMENT);
@@ -192,7 +192,7 @@ public final class Identifier {
     }
 
     /** The identifier of these parts, refused as an identifier when the grammar's rules do not hold for them. */
-    private static Identifier assemble(Scope scope, Tenant tenant, Kind kind, Name name, ObjectKind objectKind,
+    private static PermguardId assemble(Scope scope, Tenant tenant, Kind kind, Name name, ObjectKind objectKind,
             Name objectId) {
         Objects.requireNonNull(scope, "scope");
         Objects.requireNonNull(tenant, "tenant");
@@ -206,7 +206,7 @@ public final class Identifier {
     }
 
     /** The one place that checks the rules of the grammar on parts, for the parser and the constructors alike. */
-    private static Identifier check(Scope scope, Tenant tenant, Kind kind, Name name, ObjectKind objectKind,
+    private static PermguardId check(Scope scope, Tenant tenant, Kind kind, Name name, ObjectKind objectKind,
             Name objectId) {
         Grammar.check(!kind.platformOnly() || tenant.isPlatform(), Reason.PLATFORM_KIND);
         if (kind.naming() == Kind.Naming.NEVER) {
@@ -217,7 +217,7 @@ public final class Identifier {
         Grammar.check(!kind.namedByHostId() || name.isUuid(), Reason.HOST_NAME);
         Grammar.check(objectKind == null || kind == Kind.IDENTITY_POOL, Reason.OBJECT_OUTSIDE_POOL);
         Grammar.check((objectKind == null) == (objectId == null), Reason.OBJECT_ID_REQUIRED);
-        return new Identifier(scope, tenant, kind, name, objectKind, objectId);
+        return new PermguardId(scope, tenant, kind, name, objectKind, objectId);
     }
 
     /** The canonical text of these parts. */

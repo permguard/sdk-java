@@ -25,13 +25,13 @@ public final class Reference {
             List.of(Kind.AUTHORITY_PLANE, Kind.AUDIT_PLANE, Kind.INVENTORY_PLANE, Kind.CONTROL_PLANE, Kind.DATA_PLANE);
 
     private final String text;
-    private final Identifier identifier;
+    private final PermguardId identifier;
     private final Tenant tenant;
     private final String zone;
     private final String ledger;
     private final String ref;
 
-    private Reference(String text, Identifier identifier, Tenant tenant, String zone, String ledger, String ref) {
+    private Reference(String text, PermguardId identifier, Tenant tenant, String zone, String ledger, String ref) {
         this.text = text;
         this.identifier = identifier;
         this.tenant = tenant;
@@ -43,7 +43,7 @@ public final class Reference {
     /** The reference {@code text} names, refused {@code invalid_argument} unless it is in canonical form. */
     public static Reference parse(String text) {
         try {
-            String[] split = Grammar.split(text, Identifier.SCHEME, Reason.SCHEME);
+            String[] split = Grammar.split(text, PermguardId.SCHEME, Reason.SCHEME);
             String path = split[1];
             Grammar.check(path != null, Reason.SHAPE);
             String[] all = path.split("/", -1);
@@ -57,7 +57,7 @@ public final class Reference {
             for (String segment : own) {
                 Grammar.check(!segment.isEmpty(), Reason.EMPTY_SEGMENT);
             }
-            Identifier plane = Identifier.of(split[0], own);
+            PermguardId plane = PermguardId.of(split[0], own);
             return below(text, plane, path.substring(String.join("/", own).length()));
         } catch (Grammar.Invalid invalid) {
             throw Grammar.refused("a reference", String.valueOf(text), invalid.reason);
@@ -65,7 +65,7 @@ public final class Reference {
     }
 
     /** The reference whose Plane is {@code plane} and whose text after it is {@code below}, {@code /} first. */
-    private static Reference below(String text, Identifier plane, String below) {
+    private static Reference below(String text, PermguardId plane, String below) {
         int at = below.indexOf('@');
         String path = at < 0 ? below : below.substring(0, at);
         String ref = at < 0 ? null : below.substring(at + 1);
@@ -118,7 +118,7 @@ public final class Reference {
     }
 
     /** The Plane that holds what the reference names: what a token's {@code resource} is. */
-    public Identifier identifier() { return identifier; }
+    public PermguardId identifier() { return identifier; }
     /** The tenant. */
     public Tenant tenant() { return tenant; }
     /** The zone, by name or id, {@code null} when the reference stops at the tenant. */

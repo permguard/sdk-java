@@ -39,7 +39,7 @@ final class Platform {
             new ObjectMapper().configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
 
     /** What a client reads of the document: the partition, its Authority Plane, where it answers and the issuer of its tokens. */
-    record Document(String org, String partition, Identifier authority, URI url, String issuer) {}
+    record Document(String org, String partition, PermguardId authority, URI url, String issuer) {}
 
     private final URI endpoint;
     private final HttpClient client;
@@ -142,9 +142,9 @@ final class Platform {
         JsonNode authority = document.path("authority");
         if (!authority.isObject()) throw malformed("it names no Authority Plane");
         String named = text(authority.path("identifier"), "it names no Authority Plane's identifier");
-        Identifier identifier;
+        PermguardId identifier;
         try {
-            identifier = Identifier.parse(named);
+            identifier = PermguardId.parse(named);
         } catch (Refusal refusal) {
             throw malformed("`" + named + "` is not an identifier");
         }

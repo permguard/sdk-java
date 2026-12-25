@@ -54,7 +54,7 @@ final class Grammar {
     /** The org and the path after it: {@code [org, path]}, the path {@code null} when there is no {@code /}. */
     static String[] split(String text, String scheme, Reason wrongScheme) {
         check(text != null, Reason.SHAPE);
-        check(bytes(text) <= Identifier.MAX_BYTES, Reason.TOO_LONG);
+        check(bytes(text) <= PermguardId.MAX_BYTES, Reason.TOO_LONG);
         check(text.startsWith(scheme), wrongScheme);
         String rest = text.substring(scheme.length());
         check(rest.indexOf('%') < 0, Reason.ENCODED);

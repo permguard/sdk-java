@@ -13,13 +13,13 @@ import java.util.List;
  * part of a name; its fourth segment, when present, is a tenant, its fifth a kind, and it covers at least
  * one identifier. A text that is not one is refused {@code invalid_argument}, with its {@link Reason}.
  */
-public final class Prefix {
+public final class PermguardIdPrefix {
     private final String text;
     private final String org;
     private final String partition;
     private final List<String> segments;
 
-    private Prefix(String text, String org, String partition, List<String> segments) {
+    private PermguardIdPrefix(String text, String org, String partition, List<String> segments) {
         this.text = text;
         this.org = org;
         this.partition = partition;
@@ -27,9 +27,9 @@ public final class Prefix {
     }
 
     /** The prefix {@code text} names, refused {@code invalid_argument} unless it is in canonical form. */
-    public static Prefix parse(String text) {
+    public static PermguardIdPrefix parse(String text) {
         try {
-            String[] split = Grammar.split(text, Identifier.SCHEME, Reason.SCHEME);
+            String[] split = Grammar.split(text, PermguardId.SCHEME, Reason.SCHEME);
             Grammar.check(text.endsWith("/"), Reason.MISSING_SLASH);
             String path = split[1] == null ? "" : split[1].substring(0, Math.max(0, split[1].length() - 1));
             // `permguard://{org}/` names the trust domain: a prefix reaches at least the partition.
@@ -38,7 +38,7 @@ public final class Prefix {
             Grammar.check(Grammar.isPartition(all[0]), Reason.PARTITION);
             String[] below = Arrays.copyOfRange(all, 1, all.length);
             coversSome(below);
-            return new Prefix(text, split[0], all[0], List.of(below));
+            return new PermguardIdPrefix(text, split[0], all[0], List.of(below));
         } catch (Grammar.Invalid invalid) {
             throw Grammar.refused("a prefix", String.valueOf(text), invalid.reason);
         }
@@ -69,7 +69,7 @@ public final class Prefix {
      * prefix's segments equal to the identifier's, which has more. Both texts are canonical and the
      * prefix's ends with {@code /}, so this is the identifier's text starting with the prefix's.
      */
-    public boolean covers(Identifier identifier) {
+    public boolean covers(PermguardId identifier) {
         return identifier.toString().startsWith(text);
     }
 
@@ -85,7 +85,7 @@ public final class Prefix {
 
     @Override
     public boolean equals(Object other) {
-        return other instanceof Prefix prefix && prefix.text.equals(text);
+        return other instanceof PermguardIdPrefix prefix && prefix.text.equals(text);
     }
 
     @Override
