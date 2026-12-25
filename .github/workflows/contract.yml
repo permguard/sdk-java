@@ -51,4 +51,4 @@ jobs:
         run: mvn --batch-mode test -Dtest=DataPlaneE2E
       - name: The servers' logs
         if: failure()
-        run: tail -100 "$RUNNER_TEMP"/permguard/*/server.log
+        run: tail -n 100 "$RUNNER_TEMP"/permguard/*/server.log
