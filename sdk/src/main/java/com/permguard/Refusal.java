@@ -36,13 +36,13 @@ public final class Refusal extends RuntimeException {
     public static final String INVALID_SELECTOR = "invalid_selector";
     /** A client configured in a way it cannot work: no credential, two, a missing setting. */
     public static final String USAGE = "usage";
-    /** An access key or a given token toward a listener that asks for a client certificate. */
+    /** A credential without a certificate toward a listener that asks for one. */
     public static final String TLS_CLIENT_CERTIFICATE_REQUIRED = "tls_client_certificate_required";
-    /** No token the client may send: an attestation expired, or a token that is not the one asked. */
+    /** No token the client may send: a certificate or a token given expired, or a token that is not the one asked. */
     public static final String UNAUTHENTICATED = "unauthenticated";
     /** A listener's or a token endpoint's refusal of a proof without its current nonce. */
     public static final String USE_DPOP_NONCE = "use_dpop_nonce";
-    /** A token endpoint's refusal of a bearer ask where it binds every token to a key. */
+    /** A token endpoint's refusal of a request whose DPoP proof is missing or not valid, as a JWT's without one. */
     public static final String INVALID_DPOP_PROOF = "invalid_dpop_proof";
 
     private final String errorClass;

@@ -53,8 +53,8 @@ public final class Prefix {
                                 "`administration` has no applications");
                     } else {
                         Identifier.check(text, tail.length == 2
-                                || tail.length == 3 && List.of("identity", "service-account").contains(tail[2]),
-                                "a principal's prefix is tenants/{tenant}/[identity|service-account]/");
+                                || tail.length == 3 && List.of("identity", "workload").contains(tail[2]),
+                                "a principal's prefix is tenants/{tenant}/[identity|workload]/");
                     }
                 }
             }

@@ -30,7 +30,7 @@ import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder;
 import org.bouncycastle.openssl.jcajce.JcaPEMWriter;
 import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder;
 
-/** A test authority: a CA, the servers' certificates for {@code localhost}, and workloads' attestations. */
+/** A test authority: a CA, the servers' certificates for {@code localhost}, and workloads' credentials. */
 final class Pki {
     final KeyPair caKeys;
     final X509Certificate ca;
@@ -43,7 +43,7 @@ final class Pki {
     /** A test authority whose CA states {@code constraints}, its name constraints, when given. */
     Pki(NameConstraints constraints) throws Exception {
         caKeys = keys("EC");
-        var name = new X500Name("CN=test attestation CA");
+        var name = new X500Name("CN=test credential CA");
         var builder = new JcaX509v3CertificateBuilder(name, BigInteger.ONE, new Date(System.currentTimeMillis() - 60_000),
                 new Date(System.currentTimeMillis() + 86_400_000L), name, caKeys.getPublic());
         builder.addExtension(Extension.basicConstraints, true, new BasicConstraints(0));
@@ -70,7 +70,7 @@ final class Pki {
         dns.forEach(name -> names.add(new GeneralName(GeneralName.dNSName, name)));
         uris.forEach(uri -> names.add(new GeneralName(GeneralName.uniformResourceIdentifier, uri)));
         long now = System.currentTimeMillis();
-        var builder = new JcaX509v3CertificateBuilder(new X500Name("CN=test attestation CA"),
+        var builder = new JcaX509v3CertificateBuilder(new X500Name("CN=test credential CA"),
                 BigInteger.valueOf(++serial), new Date(now - 60_000), new Date(now + seconds * 1000),
                 new X500Name("CN=workload"), keys.getPublic());
         builder.addExtension(Extension.subjectAlternativeName, false,
@@ -116,10 +116,16 @@ final class Pki {
         return file;
     }
 
-    /** An attestation of {@code identifier}, written as a certificate file and an owner-only key file. */
-    Path[] attestation(Path directory, String name, String identifier, String algorithm, long seconds) throws Exception {
+    /** A credential of {@code identifier}, written as a certificate file and an owner-only key file. */
+    Path[] credential(Path directory, String name, String identifier, String algorithm, long seconds) throws Exception {
+        return credential(directory, name, List.of(), List.of(identifier), algorithm, seconds);
+    }
+
+    /** The same, the certificate naming {@code dns} and {@code uris} as its SANs. */
+    Path[] credential(Path directory, String name, List<String> dns, List<String> uris, String algorithm, long seconds)
+            throws Exception {
         var keys = keys(algorithm);
-        var certificate = issue(keys, List.of(), List.of(identifier), seconds);
+        var certificate = issue(keys, dns, uris, seconds);
         Path cert = directory.resolve(name + ".pem");
         Path key = directory.resolve(name + ".key");
         Files.writeString(cert, pem(certificate) + pem(ca));

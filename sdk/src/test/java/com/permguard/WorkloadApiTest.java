@@ -81,7 +81,7 @@ class WorkloadApiTest {
                 var mtls = new Fakes.GrpcPlane(pki, true)) {
             var options = Client.Options.builder()
                     .resource(Fakes.RESOURCE)
-                    .credentials(Credentials.fromSpiffe("tcp://127.0.0.1:" + api.getPort(), null))
+                    .credential(Credential.fromSpiffe("tcp://127.0.0.1:" + api.getPort()))
                     .platformEndpoint(authority.url)
                     .caFile(ca)
                     .build();
@@ -108,19 +108,19 @@ class WorkloadApiTest {
         try {
             String socket = "tcp://127.0.0.1:" + api.getPort();
             var refusal = assertThrows(Refusal.class,
-                    () -> new WorkloadApi(socket, null, java.time.Duration.ofSeconds(5)).current());
+                    () -> new WorkloadApi(socket, null, java.time.Duration.ofSeconds(5)).certificate());
             assertEquals(Refusal.USAGE, refusal.code());
-            assertEquals(CHECKOUT, new WorkloadApi(socket, CHECKOUT, java.time.Duration.ofSeconds(5)).current().clientId);
+            assertEquals(CHECKOUT, new WorkloadApi(socket, CHECKOUT, java.time.Duration.ofSeconds(5)).certificate().clientId());
             assertEquals(Refusal.UNAUTHENTICATED, assertThrows(Refusal.class, () -> new WorkloadApi(socket,
-                    "spiffe://acme.com/ns/none", java.time.Duration.ofSeconds(5)).current()).code());
+                    "spiffe://acme.com/ns/none", java.time.Duration.ofSeconds(5)).certificate()).code());
         } finally {
             api.shutdownNow();
         }
         for (String socket : List.of("http://127.0.0.1:1", "unix://relative", "tcp://127.0.0.1")) {
             assertEquals(Refusal.USAGE, assertThrows(Refusal.class,
-                    () -> new WorkloadApi(socket, null, java.time.Duration.ofSeconds(1)).current()).code(), socket);
+                    () -> new WorkloadApi(socket, null, java.time.Duration.ofSeconds(1)).certificate()).code(), socket);
         }
         assertEquals(Refusal.USAGE, assertThrows(Refusal.class,
-                () -> Credentials.fromSpiffe("unix:///s", "acme.com/ns/checkout")).code());
+                () -> Credential.fromSpiffe("unix:///s", "acme.com/ns/checkout")).code());
     }
 }

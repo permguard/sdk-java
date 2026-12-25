@@ -29,16 +29,16 @@ import javax.net.ssl.X509TrustManager;
 
 /**
  * The TLS of every connection the SDK opens. The server is trusted by its DNS name, under the
- * CA file the client is given or the JDK's trusted certificates; with an attestation the
- * client always offers its certificate, and a listener that asks for it runs mTLS (the listener's
+ * CA file the client is given or the JDK's trusted certificates; with a certificate the
+ * client always offers it, and a listener that asks for it runs mTLS (the listener's
  * profile, learnt from the handshake, never from configuration).
  */
 final class Tls {
-    private static final String ALIAS = "attestation";
+    private static final String ALIAS = "credential";
 
     /** The profile of a listener, as its handshake shows it. */
     enum Listener {
-        /** It asks no client certificate: tokens are a bearer's, or {@code DPoP} with a proof. */
+        /** It asks no client certificate: tokens are {@code DPoP}, with a proof. */
         TLS,
         /** It asks a client certificate: tokens are bound to the certificate on the connection. */
         MTLS
@@ -54,14 +54,14 @@ final class Tls {
     /**
      * Trust in the certificates of a PEM file, and no other. An authority that constrains URI names
      * is refused, naming the DNS form to use: a TLS client refuses every certificate with a URI SAN
-     * under a URI subtree, so no Plane serving its attestation could be reached.
+     * under a URI subtree, so no Plane serving its credential could be reached.
      */
     static X509TrustManager trust(Path pem) {
         try {
             var store = KeyStore.getInstance(KeyStore.getDefaultType());
             store.load(null, null);
             int index = 0;
-            for (X509Certificate certificate : Attestation.certificates(Files.readAllBytes(pem))) {
+            for (X509Certificate certificate : Pem.certificates(Files.readAllBytes(pem))) {
                 checkNoUriSubtree(pem, certificate);
                 store.setCertificateEntry("trusted-" + index++, certificate);
             }
@@ -77,7 +77,7 @@ final class Tls {
 
     /**
      * Refuses a certificate whose name constraints state a URI subtree, permitted or excluded
-     * ({@code req1-iam-community.md} Attestation, 1. Create the CA, as the server's own check): never
+     * ({@code req1-iam-community.md} Credentials, 1. Create the CA, as the server's own check): never
      * stripped, never skipped.
      */
     static void checkNoUriSubtree(Path file, X509Certificate certificate) {
@@ -91,7 +91,7 @@ final class Tls {
         if (constrainsUris) {
             throw Refusal.usage("the CA file " + file + ": `" + certificate.getSubjectX500Principal().getName()
                     + "` constrains URI names, which TLS clients cannot verify: every certificate with a URI SAN"
-                    + " under it is refused, so no Plane serving its attestation could be reached; limit the CA"
+                    + " under it is refused, so no Plane serving its credential could be reached; limit the CA"
                     + " with a DNS subtree, `nameConstraints=critical,permitted;DNS:<domain>`");
         }
     }
@@ -159,11 +159,11 @@ final class Tls {
         return new ExpectingTrust(trust, identifier);
     }
 
-    /** A context that trusts by {@code trust} and offers {@code attested}, when given, to a listener that asks. */
-    static SSLContext context(X509TrustManager trust, Attestation attested, AtomicBoolean asked) {
+    /** A context that trusts by {@code trust} and offers {@code shown}, when given, to a listener that asks. */
+    static SSLContext context(X509TrustManager trust, Credential.Certificate shown, AtomicBoolean asked) {
         try {
             var context = SSLContext.getInstance("TLS");
-            var keys = new Showing(attested, asked);
+            var keys = new Showing(shown, asked);
             context.init(new javax.net.ssl.KeyManager[] {keys}, new TrustManager[] {trust}, null);
             return context;
         } catch (GeneralSecurityException exception) {
@@ -174,7 +174,7 @@ final class Tls {
     /**
      * An HTTP client of {@code context}, when given. It speaks HTTP/2, one connection per server
      * that a request and its DPoP nonce retry share, and connects to the server itself: no proxy
-     * stands between the client and the listener whose profile, attestation and nonce the
+     * stands between the client and the listener whose profile, certificate and nonce the
      * connection carries.
      */
     static java.net.http.HttpClient http(SSLContext context) {
@@ -185,18 +185,19 @@ final class Tls {
         return builder.build();
     }
 
-    /** The key manager a context offers its attestation with. */
-    static Showing keyManager(Attestation attested) {
-        return new Showing(attested, new AtomicBoolean());
+    /** The key manager a context offers its certificate with. */
+    static Showing keyManager(Credential.Certificate shown) {
+        return new Showing(shown, new AtomicBoolean());
     }
 
     /**
      * The profile of the listener at {@code host}:{@code port}: one handshake, offering
-     * {@code attested} when given, that tells whether the listener asks for a client certificate.
+     * {@code shown} when given, that tells whether the listener asks for a client certificate.
      */
-    static Listener probe(String host, int port, X509TrustManager trust, Attestation attested, Duration timeout) {
+    static Listener probe(String host, int port, X509TrustManager trust, Credential.Certificate shown,
+            Duration timeout) {
         var asked = new AtomicBoolean();
-        var context = context(trust, attested, asked);
+        var context = context(trust, shown, asked);
         try (var socket = new Socket()) {
             socket.connect(new InetSocketAddress(host, port), (int) timeout.toMillis());
             socket.setSoTimeout((int) timeout.toMillis());
@@ -207,48 +208,48 @@ final class Tls {
                 tls.startHandshake();
             }
         } catch (IOException exception) {
-            // A listener that asked and refused the handshake asked all the same: an access key
-            // offers no certificate to a listener that requires one.
+            // A listener that asked and refused the handshake asked all the same: a credential
+            // without a certificate offers none to a listener that requires one.
             if (!asked.get()) throw Refusal.connectFailed(exception);
         }
         return asked.get() ? Listener.MTLS : Listener.TLS;
     }
 
-    /** Offers the attestation, when there is one, to a server that asks, and records that it asked. */
+    /** Offers the certificate, when there is one, to a server that asks, and records that it asked. */
     static final class Showing extends X509ExtendedKeyManager {
-        private final Attestation attested;
+        private final Credential.Certificate shown;
         private final AtomicBoolean asked;
 
-        Showing(Attestation attested, AtomicBoolean asked) {
-            this.attested = attested;
+        Showing(Credential.Certificate shown, AtomicBoolean asked) {
+            this.shown = shown;
             this.asked = asked;
         }
 
         @Override
         public String chooseClientAlias(String[] keyType, Principal[] issuers, Socket socket) {
             asked.set(true);
-            return attested == null ? null : ALIAS;
+            return shown == null ? null : ALIAS;
         }
 
         @Override
         public String chooseEngineClientAlias(String[] keyType, Principal[] issuers, SSLEngine engine) {
             asked.set(true);
-            return attested == null ? null : ALIAS;
+            return shown == null ? null : ALIAS;
         }
 
         @Override
         public X509Certificate[] getCertificateChain(String alias) {
-            return attested != null && ALIAS.equals(alias) ? attested.chain.clone() : null;
+            return shown != null && ALIAS.equals(alias) ? shown.chain().toArray(X509Certificate[]::new) : null;
         }
 
         @Override
         public PrivateKey getPrivateKey(String alias) {
-            return attested != null && ALIAS.equals(alias) ? attested.key : null;
+            return shown != null && ALIAS.equals(alias) ? shown.key() : null;
         }
 
         @Override
         public String[] getClientAliases(String keyType, Principal[] issuers) {
-            return attested == null ? null : new String[] {ALIAS};
+            return shown == null ? null : new String[] {ALIAS};
         }
 
         @Override

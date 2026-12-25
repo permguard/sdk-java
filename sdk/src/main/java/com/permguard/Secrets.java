@@ -17,8 +17,8 @@ import java.util.List;
 import java.util.Set;
 
 /**
- * Files that hold a private key or a secret key, read only when nobody but their owner reads them,
- * on every platform (SEC-015), as the Permguard CLI reads its secret key file, in its words: on
+ * Files that hold a private key or a JWT, read only when nobody but their owner reads them, on every
+ * platform (SEC-015), as the Permguard CLI reads its credential's files, in its words: on
  * POSIX, the reader's own file, named, not linked to, with no permission for its group or others,
  * or a file root owns that its group may only read, as an orchestrator mounts a secret for a
  * process that is not root; on Windows, a file named, not linked to, whose access list lets only

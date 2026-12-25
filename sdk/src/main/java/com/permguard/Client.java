@@ -14,14 +14,15 @@ import javax.net.ssl.X509TrustManager;
 /**
  * A reusable synchronous client for the Permguard native PDP v1 interface of one data plane.
  *
- * <p>With {@link Credentials} the client asks for its own token, toward the data plane's identifier,
- * its {@code resource}, at the Authority Plane the Platform Plane names
- * ({@code PERMGUARD_PLATFORM_ENDPOINT}), and renews it before it expires:
+ * <p>With a {@link Credential} the client asks it for a token toward the data plane's identifier,
+ * its {@code resource}, bound as the listener asks; a built-in credential gets it at the Authority
+ * Plane the Platform Plane names ({@code PERMGUARD_PLATFORM_ENDPOINT}), and the client renews it before
+ * it expires:
  *
  * <pre>{@code
  * var options = Client.Options.builder()
  *         .resource("permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01")
- *         .credentials(Credentials.fromEnv())
+ *         .credential(Credential.fromEnv())
  *         .build();
  * try (var client = new Client("grpcs://dp-01.billing.acme.internal:7443", options)) {
  *     var response = client.evaluate(request);
@@ -81,70 +82,31 @@ public final class Client implements AutoCloseable {
             if (resource == null) throw Refusal.usage("expectIdentifier needs the data plane's identifier: resource");
             planeTrust = Tls.expecting(trust, resource);
         }
-        Credentials credentials = options.credentials;
-        if (credentials != null && credentials.kind == Credentials.Kind.TOKEN) {
-            if (resource == null) {
-                throw Refusal.usage("a given token is a bearer for one data plane: resource names it, and the "
-                        + "token's audience is checked against it before it is sent");
-            }
-            checkGivenToken(credentials.token, Identifier.parse(resource).toString());
+        Credential credential = options.credential;
+        if (credential != null && resource == null) {
+            throw Refusal.usage("a client with a credential names the data plane's identifier, the destination of its "
+                    + "tokens: resource");
         }
         Platform platform = null;
-        if (credentials != null && credentials.kind != Credentials.Kind.TOKEN) {
-            if (resource == null) {
-                throw Refusal.usage("a client that obtains its token names the data plane's identifier: resource");
-            }
-            String platformEndpoint = options.platformEndpoint != null
-                    ? options.platformEndpoint : System.getenv(PLATFORM_ENDPOINT);
-            if (platformEndpoint == null || platformEndpoint.isBlank()) {
-                throw Refusal.usage("a client that obtains its token reads its Authority Plane at the Platform Plane: "
-                        + PLATFORM_ENDPOINT + " or platformEndpoint");
-            }
+        String platformEndpoint = options.platformEndpoint != null
+                ? options.platformEndpoint : System.getenv(PLATFORM_ENDPOINT);
+        if (credential != null && platformEndpoint != null && !platformEndpoint.isBlank()) {
             URI platformUri;
             try {
                 platformUri = URI.create(platformEndpoint);
             } catch (IllegalArgumentException exception) {
-                throw Refusal.usage("the Platform Plane's endpoint is https://<host>[:<port>], not " + platformEndpoint);
+                throw Refusal.usage(Platform.notAnAddress(platformEndpoint));
             }
             platform = new Platform(platformUri, trust, timeout);
         }
         int port = uri.getPort() >= 0 ? uri.getPort() : 443;
-        return new Session(uri, port, resource, credentials, trust, planeTrust, platform, timeout);
-    }
-
-    /**
-     * Refuses a given token that is not an access key's bearer for {@code resource}: an access token
-     * ({@code typ} {@code at+jwt}), bound to no key (no {@code cnf}), whose {@code aud} is the
-     * resource; refused before anything is sent, as in every Permguard SDK.
-     */
-    private static void checkGivenToken(String token, String resource) {
-        String[] parts = token.split("\\.", -1);
-        com.fasterxml.jackson.databind.JsonNode header;
-        com.fasterxml.jackson.databind.JsonNode claims;
-        try {
-            var json = new com.fasterxml.jackson.databind.ObjectMapper();
-            if (parts.length != 3) throw new IllegalArgumentException("not a JWT");
-            header = json.readTree(java.util.Base64.getUrlDecoder().decode(parts[0]));
-            claims = json.readTree(java.util.Base64.getUrlDecoder().decode(parts[1]));
-        } catch (java.io.IOException | IllegalArgumentException exception) {
-            throw Refusal.usage("the token given is not an access token, a JWT of `typ` at+jwt");
-        }
-        if (header == null || claims == null || !"at+jwt".equals(header.path("typ").asText(""))) {
-            throw Refusal.usage("the token given is not an access token, a JWT of `typ` at+jwt");
-        }
-        if (claims.has("cnf")) {
-            throw Refusal.usage("the token given is bound to a key (`cnf`): only an access key's bearer is given; "
-                    + "a credential with a key gets its own tokens");
-        }
-        if (!resource.equals(claims.path("aud").asText(null))) {
-            throw Refusal.usage("the token given is not for " + resource + ": its `aud` names another destination");
-        }
+        return new Session(uri, port, resource, credential, trust, planeTrust, platform, timeout);
     }
 
     /** A plaintext endpoint carries no credential: a token is never sent in clear. */
     private static Session plaintext(Options options) {
-        if (options.credentials != null || options.expectIdentifier || options.caFile != null) {
-            throw Refusal.usage("credentials, caFile and expectIdentifier are for https:// and "
+        if (options.credential != null || options.expectIdentifier || options.caFile != null) {
+            throw Refusal.usage("credential, caFile and expectIdentifier are for https:// and "
                     + "grpcs:// endpoints: a token is never sent in clear");
         }
         return null;
@@ -193,7 +155,7 @@ public final class Client implements AutoCloseable {
         final Duration timeout;
         final Map<String, String> headers;
         final String resource;
-        final Credentials credentials;
+        final Credential credential;
         final String platformEndpoint;
         final Path caFile;
         final boolean expectIdentifier;
@@ -202,7 +164,7 @@ public final class Client implements AutoCloseable {
             this.timeout = builder.timeout;
             this.headers = Map.copyOf(builder.headers);
             this.resource = builder.resource;
-            this.credentials = builder.credentials;
+            this.credential = builder.credential;
             this.platformEndpoint = builder.platformEndpoint;
             this.caFile = builder.caFile;
             this.expectIdentifier = builder.expectIdentifier;
@@ -214,7 +176,7 @@ public final class Client implements AutoCloseable {
             private Duration timeout = Duration.ofSeconds(5);
             private final Map<String, String> headers = new LinkedHashMap<>();
             private String resource;
-            private Credentials credentials;
+            private Credential credential;
             private String platformEndpoint;
             private Path caFile;
             private boolean expectIdentifier;
@@ -224,7 +186,7 @@ public final class Client implements AutoCloseable {
              * A static header, also sent as gRPC metadata. A name the transports cannot carry alike
              * is refused here, the same for both (BUG-0316): one the SDK sets itself
              * ({@code content-type}, {@code accept}, and {@code authorization} and {@code dpop},
-             * which {@link #credentials} sets), one a transport owns ({@code host},
+             * which {@link #credential} sets), one a transport owns ({@code host},
              * {@code content-length}, {@code te}, {@code grpc-*}), a binary gRPC one
              * ({@code *-bin}), or one that is not an HTTP token.
              */
@@ -240,7 +202,7 @@ public final class Client implements AutoCloseable {
                         || lower.startsWith("grpc-")
                         || lower.endsWith("-bin")) {
                     throw new IllegalArgumentException("header `" + name + "` is set by the SDK or its transport, "
-                            + "or is binary gRPC metadata; a token is given with credentials");
+                            + "or is binary gRPC metadata; a token is given with a credential");
                 }
                 if (!value.chars().allMatch(c -> c >= 0x20 && c < 0x7f)) {
                     throw new IllegalArgumentException("header `" + name + "` has a value that is not printable ASCII");
@@ -253,9 +215,12 @@ public final class Client implements AutoCloseable {
              * its token is asked for. The SDK never takes it from what the server says.
              */
             public Builder resource(String identifier) { resource = Objects.requireNonNull(identifier); return this; }
-            /** What the client proves who it is with; none for a listener that needs no token. */
-            public Builder credentials(Credentials value) { credentials = Objects.requireNonNull(value); return this; }
-            /** The Platform Plane's address, in place of {@value Client#PLATFORM_ENDPOINT}. */
+            /** What the client proves itself with; none for a listener that needs no token. */
+            public Builder credential(Credential value) { credential = Objects.requireNonNull(value); return this; }
+            /**
+             * The Platform Plane's address, in place of {@value Client#PLATFORM_ENDPOINT}: where a
+             * credential's {@link TokenRequest#endpoint()} reads the Authority Plane.
+             */
             public Builder platformEndpoint(String url) { platformEndpoint = Objects.requireNonNull(url); return this; }
             /**
              * A PEM file of the authorities every server the client reaches is trusted under, read

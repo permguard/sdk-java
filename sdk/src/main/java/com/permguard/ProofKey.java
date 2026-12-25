@@ -24,8 +24,8 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
- * The key a DPoP proof (RFC 9449) is signed with: an attestation's own key, checked to be its
- * certificate's, or the key an access key's tokens are bound to. {@code ES256} for EC P-256,
+ * The key a DPoP proof (RFC 9449) is signed with: a certificate's own key, checked to be the
+ * certificate's, or a key a {@link Credential} holds, such as the one a JWT's tokens are bound to. {@code ES256} for EC P-256,
  * {@code ES384} for P-384, {@code EdDSA} for Ed25519, {@code PS256} for RSA. Its header and claims are
  * written in the members' order below, the specification's, so an Ed25519 proof is Permguard's DPoP
  * vectors' to the byte.
@@ -41,7 +41,7 @@ import java.util.Map;
  *   <tr><td>{@code ath}</td><td>the SHA-256 of the access token beside it; none at the token endpoint</td></tr>
  * </table>
  */
-final class ProofKey {
+public final class ProofKey {
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final SecureRandom RANDOM = new SecureRandom();
     private static final byte[] ED25519_SPKI_PREFIX = {
@@ -59,8 +59,11 @@ final class ProofKey {
         this.jkt = thumbprint(jwk);
     }
 
-    /** The proof key of {@code key}, whose public half is {@code certified}, the certificate's key. */
-    static ProofKey of(PrivateKey key, PublicKey certified) {
+    /**
+     * The proof key of {@code key}, whose public half is {@code certified}: EC P-256 or P-384, Ed25519, or
+     * RSA. A key that is not {@code certified}'s is refused {@code usage}.
+     */
+    public static ProofKey of(PrivateKey key, PublicKey certified) {
         var jwk = new LinkedHashMap<String, String>();
         String alg;
         if (certified instanceof ECPublicKey ec) {
@@ -69,7 +72,7 @@ final class ProofKey {
             String crv = switch (bits) {
                 case 256 -> "P-256";
                 case 384 -> "P-384";
-                default -> throw Refusal.usage("an EC attestation key is P-256 or P-384, not a curve of " + bits + " bits");
+                default -> throw Refusal.usage("an EC proof key is P-256 or P-384, not a curve of " + bits + " bits");
             };
             alg = bits == 256 ? "ES256" : "ES384";
             jwk.put("kty", "EC");
@@ -84,24 +87,24 @@ final class ProofKey {
         } else if (certified.getAlgorithm().equals("Ed25519") || certified.getAlgorithm().equals("EdDSA")) {
             byte[] spki = certified.getEncoded();
             if (spki.length != 44 || !Arrays.equals(Arrays.copyOf(spki, 12), ED25519_SPKI_PREFIX)) {
-                throw Refusal.usage("an EdDSA attestation key is Ed25519");
+                throw Refusal.usage("an EdDSA proof key is Ed25519");
             }
             alg = "EdDSA";
             jwk.put("kty", "OKP");
             jwk.put("crv", "Ed25519");
             jwk.put("x", b64(Arrays.copyOfRange(spki, 12, 44)));
         } else {
-            throw Refusal.usage("the attestation's key is none a proof is signed with (EC P-256, P-384, Ed25519 or RSA)");
+            throw Refusal.usage("the key is none a proof is signed with (EC P-256, P-384, Ed25519 or RSA)");
         }
         var proof = new ProofKey(alg, key, jwk);
         if (!proof.matches(certified)) {
-            throw Refusal.usage("the attestation's key is not the key of its certificate");
+            throw Refusal.usage("the private key is not the key of its certificate");
         }
         return proof;
     }
 
-    /** A key of its own, EC P-256, kept in memory alone: what an access key's tokens are bound to. */
-    static ProofKey generate() {
+    /** A new EC P-256 key, kept in memory alone: what a JWT's tokens are bound to. */
+    public static ProofKey generate() {
         try {
             var generator = KeyPairGenerator.getInstance("EC");
             generator.initialize(new ECGenParameterSpec("secp256r1"), RANDOM);
@@ -113,16 +116,19 @@ final class ProofKey {
     }
 
     /** The algorithm its proofs name. */
-    String alg() { return alg; }
+    public String alg() { return alg; }
 
     /** The public JWK its proofs carry. */
-    Map<String, String> jwk() { return jwk; }
+    public Map<String, String> jwk() { return java.util.Collections.unmodifiableMap(jwk); }
 
     /** The RFC 7638 thumbprint of its public key: the {@code cnf.jkt} a token bound to it carries. */
-    String jkt() { return jkt; }
+    public String jkt() { return jkt; }
 
-    /** A proof for {@code htm} on {@code htu}, beside {@code accessToken} when there is one, with the listener's {@code nonce}. */
-    String proof(String htm, String htu, String accessToken, String nonce) {
+    /**
+     * A proof for {@code htm} on {@code htu}, beside {@code accessToken} when there is one ({@code ath}),
+     * with the {@code nonce} the server gave, when it gave one.
+     */
+    public String proof(String htm, String htu, String accessToken, String nonce) {
         byte[] jti = new byte[16];
         RANDOM.nextBytes(jti);
         return proof(htm, htu, accessToken, nonce, b64(jti), System.currentTimeMillis() / 1000);
