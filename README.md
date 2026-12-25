@@ -376,17 +376,17 @@ With `PERMGUARD_DATA_PLANE`, the data plane's identifier, it proves itself with 
 
 Maven generates the protobuf and gRPC sources from the checked-in native v1 contract at every build.
 `sdk/src/main/proto/permguard/data/v1/pdp.proto` is the canonical contract of the Permguard `PERMGUARD_CONTRACT` names, with the Java options added; `bash scripts/check-contract.sh` checks it and the shared vectors.
-`scripts/e2e-server.sh` runs that Permguard, from `PERMGUARD_BIN`, its release or its source, with a ledger and a workload, `…/tenants/application/workload/sdk`, its certificate signed by the development CA, the end-to-end test asks; it sets them up with the CLI's `permguard authority identities` commands:
+`scripts/e2e-server.sh` runs that Permguard twice, from `PERMGUARD_BIN`, its release or its source, with its `config.local-tls.yml` and its `config.local-mtls.yml`, each with a ledger and a workload, `…/tenants/application/workload/sdk`, its certificate signed by the development CA, the end-to-end test asks; it sets them up with the CLI's `permguard authority identities` commands:
 
 ```bash
 scripts/e2e-server.sh prepare /tmp/permguard
-scripts/e2e-server.sh serve /tmp/permguard      # in another terminal
+scripts/e2e-server.sh serve /tmp/permguard      # both servers, in another terminal
 scripts/e2e-server.sh setup /tmp/permguard
 set -a; . /tmp/permguard/e2e.env; set +a
 mvn -f sdk/pom.xml test -Dtest=DataPlaneE2E
 ```
 
-`E2E_PORT_OFFSET` moves its ports when another server holds them.
+`E2E_PORT_OFFSET` moves its ports when another server holds them, the mutual-TLS server's 200 above.
 
 ## License
 
