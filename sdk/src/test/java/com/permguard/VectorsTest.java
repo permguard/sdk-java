@@ -5,6 +5,7 @@ package com.permguard;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -13,6 +14,9 @@ import static org.junit.jupiter.api.Assertions.fail;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.InputStream;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
 import java.util.Map;
 import java.util.function.Function;
 import org.junit.jupiter.api.Test;
@@ -22,7 +26,9 @@ import org.junit.jupiter.api.Test;
  * {@code selectors.json} of the release PERMGUARD_CONTRACT names, copied under
  * {@code src/test/resources/vectors} and checked against it by {@code scripts/check-contract.sh}:
  * every accepted text reads as its parts and writes back unchanged, every refused one is refused
- * with its code, and every selector covers exactly what the vectors say (SEC-048).
+ * with its code, and with its reason for a Permguard ID, a prefix, a reference, a name or a SPIFFE ID;
+ * every construction makes what the parser reads, and every selector covers exactly what the vectors
+ * say (SEC-048, D-025).
  */
 class VectorsTest {
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -47,15 +53,64 @@ class VectorsTest {
         }
     }
 
+    /** Every refused text of {@code section} is refused {@code invalid_argument} for the reason the vector names. */
+    private static void refusedForTheirReason(JsonNode vectors, String section, Function<String, Object> parser) {
+        JsonNode refused = vectors.get(section).get("refused");
+        refusedAll(refused, parser);
+        for (JsonNode entry : refused) {
+            String input = entry.get("text").asText();
+            var refusal = assertThrows(Refusal.class, () -> parser.apply(input));
+            assertEquals(Refusal.INVALID_ARGUMENT, refusal.code(), input);
+            assertEquals(entry.get("reason").asText(), refusal.reason().token(), input + ": " + entry.get("why"));
+        }
+    }
+
+    private static String string(Object value) {
+        return value == null ? null : value.toString();
+    }
+
+    private static List<String> strings(JsonNode list) {
+        var strings = new ArrayList<String>();
+        list.forEach(item -> strings.add(item.asText()));
+        return strings;
+    }
+
+    @Test
+    void everyKindAndObjectKindIsTheVectorsOwn() throws Exception {
+        JsonNode vectors = vectors("identifiers.json");
+        assertEquals(Identifier.MAX_BYTES, vectors.get("max_bytes").asInt());
+        var kinds = new ArrayList<String>();
+        for (JsonNode entry : vectors.get("kinds")) {
+            String name = entry.get("kind").asText();
+            kinds.add(name);
+            Kind kind = Kind.of(name);
+            assertNotNull(kind, name);
+            assertEquals(entry.get("naming").asText(), kind.naming().name().toLowerCase(), name);
+            assertEquals(entry.get("port").isNull() ? null : entry.get("port").asInt(), kind.port(), name);
+            assertEquals(entry.get("platform_only").asBoolean(), kind.platformOnly(), name);
+        }
+        assertEquals(kinds, Arrays.stream(Kind.values()).map(Kind::toString).toList());
+        assertEquals(strings(vectors.get("object_kinds")),
+                Arrays.stream(ObjectKind.values()).map(ObjectKind::toString).toList());
+        assertEquals(strings(vectors.get("community_object_kinds")),
+                Arrays.stream(ObjectKind.values()).filter(ObjectKind::servedByCommunity).map(ObjectKind::toString).toList());
+    }
+
+    @Test
+    void namesReadInTheirFormAndWriteBackUnchanged() throws Exception {
+        JsonNode vectors = vectors("identifiers.json");
+        for (JsonNode entry : vectors.get("names").get("accepted")) {
+            String input = entry.get("text").asText();
+            var name = Name.parse(input);
+            assertEquals(input, name.toString());
+            assertEquals(entry.get("uuid").asBoolean(), name.isUuid(), input);
+        }
+        refusedForTheirReason(vectors, "names", Name::parse);
+    }
+
     @Test
     void identifiersReadAsTheirPartsAndWriteBackUnchanged() throws Exception {
         JsonNode vectors = vectors("identifiers.json");
-        assertEquals(Identifier.MAX_BYTES, vectors.get("max_bytes").asInt());
-        for (JsonNode kind : vectors.get("kinds")) {
-            var naming = Identifier.KINDS.get(kind.get("kind").asText());
-            assertEquals(kind.get("naming").asText().toUpperCase(), String.valueOf(naming), kind.toString());
-        }
-        assertEquals(vectors.get("kinds").size(), Identifier.KINDS.size());
         for (JsonNode entry : vectors.get("identifiers").get("accepted")) {
             String input = entry.get("text").asText();
             var identifier = Identifier.parse(input);
@@ -63,12 +118,24 @@ class VectorsTest {
             assertEquals(text(entry, "org"), identifier.org(), input);
             assertEquals(text(entry, "partition"), identifier.partition(), input);
             assertEquals(text(entry, "region"), identifier.region(), input);
-            assertEquals(text(entry, "kind"), identifier.kind(), input);
-            assertEquals(text(entry, "tenant"), identifier.tenant(), input);
-            assertEquals(text(entry, "principal"), identifier.principal(), input);
-            assertEquals(text(entry, "name"), identifier.name(), input);
+            assertEquals(text(entry, "tenant"), string(identifier.tenant()), input);
+            assertEquals(text(entry, "kind"), string(identifier.kind()), input);
+            assertEquals(text(entry, "name"), string(identifier.name()), input);
+            assertEquals(text(entry, "pool"), string(identifier.pool()), input);
+            assertEquals(text(entry, "object_kind"), string(identifier.objectKind()), input);
+            assertEquals(text(entry, "object_id"), string(identifier.objectId()), input);
+            assertEquals(text(entry, "parent"), string(identifier.parent()), input);
+            assertEquals(identifier, Identifier.parse(input));
+            // The SPIFFE ID, both ways.
+            assertEquals(text(entry, "spiffe"), identifier.toSpiffe(), input);
+            assertEquals(identifier, Identifier.fromSpiffe(text(entry, "spiffe")), input);
         }
-        refusedAll(vectors.get("identifiers").get("refused"), Identifier::parse);
+        refusedForTheirReason(vectors, "identifiers", Identifier::parse);
+    }
+
+    @Test
+    void spiffeIdsOfNoPermguardIdAreRefusedForTheirReason() throws Exception {
+        refusedForTheirReason(vectors("identifiers.json"), "spiffe", Identifier::fromSpiffe);
     }
 
     @Test
@@ -80,7 +147,7 @@ class VectorsTest {
             assertEquals(input, prefix.toString());
             assertEquals(text(entry, "org"), prefix.org(), input);
             assertEquals(text(entry, "partition"), prefix.partition(), input);
-            assertEquals(JSON.convertValue(entry.get("segments"), java.util.List.class), prefix.segments(), input);
+            assertEquals(strings(entry.get("segments")), prefix.segments(), input);
             for (JsonNode covered : entry.get("covers")) {
                 assertTrue(prefix.covers(Identifier.parse(covered.asText())), input + " covers " + covered);
             }
@@ -88,7 +155,7 @@ class VectorsTest {
                 assertFalse(prefix.covers(Identifier.parse(other.asText())), input + " covers not " + other);
             }
         }
-        refusedAll(vectors.get("prefixes").get("refused"), Prefix::parse);
+        refusedForTheirReason(vectors, "prefixes", Prefix::parse);
     }
 
     @Test
@@ -99,12 +166,46 @@ class VectorsTest {
             var reference = Reference.parse(input);
             assertEquals(input, reference.toString());
             assertEquals(text(entry, "identifier"), reference.identifier().toString(), input);
-            assertEquals(text(entry, "tenant"), reference.tenant(), input);
+            assertEquals(text(entry, "tenant"), string(reference.tenant()), input);
             assertEquals(text(entry, "zone"), reference.zone(), input);
             assertEquals(text(entry, "ledger"), reference.ledger(), input);
             assertEquals(text(entry, "ref"), reference.ref(), input);
         }
-        refusedAll(vectors.get("references").get("refused"), Reference::parse);
+        refusedForTheirReason(vectors, "references", Reference::parse);
+    }
+
+    /** What a constructor makes of its parts is what the parser reads, and it refuses what the parser refuses. */
+    @Test
+    void constructorsMakeWhatTheParserReads() throws Exception {
+        JsonNode construction = vectors("identifiers.json").get("construction");
+        JsonNode at = construction.get("scope");
+        var scope = new Scope(at.get("org").asText(), at.get("partition").asText(), at.get("region").asText());
+        assertFalse(construction.get("accepted").isEmpty());
+        for (JsonNode entry : construction.get("accepted")) {
+            var made = construct(scope, entry);
+            assertEquals(entry.get("text").asText(), made.toString(), entry.toString());
+            assertEquals(Identifier.parse(entry.get("text").asText()), made, entry.toString());
+        }
+        assertFalse(construction.get("refused").isEmpty());
+        for (JsonNode entry : construction.get("refused")) {
+            var refusal = assertThrows(Refusal.class, () -> construct(scope, entry), entry.toString());
+            assertEquals(entry.get("code").asText(), refusal.code(), entry.toString());
+            assertEquals(entry.get("reason").asText(), refusal.reason().token(), entry.toString());
+        }
+    }
+
+    /** What the constructor a construction vector names makes of its parts, each read by its own parser. */
+    private static Identifier construct(Scope scope, JsonNode entry) {
+        Tenant tenant = Tenant.parse(entry.has("tenant") ? entry.get("tenant").asText() : "platform");
+        return switch (entry.get("constructor").asText()) {
+            case "singleton" -> Identifier.singleton(scope, Kind.of(entry.get("kind").asText()));
+            case "instance" -> Identifier.instance(scope, tenant, Kind.of(entry.get("kind").asText()),
+                    Name.parse(entry.get("name").asText()));
+            case "identity_pool" -> Identifier.identityPool(scope, tenant, Name.parse(entry.get("pool").asText()));
+            case "pool_object" -> Identifier.poolObject(scope, tenant, Name.parse(entry.get("pool").asText()),
+                    ObjectKind.of(entry.get("object_kind").asText()), Name.parse(entry.get("id").asText()));
+            default -> throw new AssertionError(entry + " names no constructor");
+        };
     }
 
     /** Each form is its own: a text accepted as one of identifier, prefix and reference is refused as the others. */
@@ -172,8 +273,8 @@ class VectorsTest {
     @Test
     void sec_048_profile_other_than_native_is_refused() {
         String zone = "0198f2aa-0000-7000-8000-000000000010";
-        String tenant = "plane/data/tenant/application";
-        String reference = "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01/tenants/application";
+        String tenant = "plane/data/tenant/platform";
+        String reference = "permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01/tenants/platform";
         for (String profile : new String[] {"/profile/iam", "/profile/*", "/profile/Native", ""}) {
             assertEquals(Refusal.INVALID_ARGUMENT,
                     assertThrows(Refusal.class, () -> Resource.parse(tenant + profile + "/zone/" + zone)).code());
@@ -187,14 +288,14 @@ class VectorsTest {
         assertEquals(zone, resource.zone());
         assertEquals(tenant + "/profile/native/zone/" + zone, resource.toString());
         assertTrue(Selector.parse(tenant + "/profile/native/*").covers(resource));
-        assertFalse(Selector.parse("plane/data/tenant/" + "0198f2aa-0000-7000-8000-000000000099"
+        assertFalse(Selector.parse("plane/data/tenant/" + "1048293746102938"
                 + "/profile/native/*").covers(resource));
         var parsed = Reference.parse(reference + "/profile/native/zones/invoices");
         assertEquals("invoices", parsed.zone());
         assertNull(parsed.ledger());
         // Identifiers, `sub` and `aud` among them, carry no profile.
         try {
-            Identifier.parse("permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01/profile/native");
+            Identifier.parse("permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01/profile/native");
             fail("an identifier carries no profile");
         } catch (Refusal refusal) {
             assertEquals(Refusal.INVALID_ARGUMENT, refusal.code());

@@ -60,12 +60,12 @@ import javax.net.ssl.SSLSession;
  */
 final class Fakes {
     static final ObjectMapper JSON = new ObjectMapper();
-    static final String AUTHORITY = "permguard://acme.com/global/eu-west-1/authority-plane";
-    static final String RESOURCE = "permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01";
+    static final String AUTHORITY = "permguard://acme.com/global/eu-west-1/platform/authority-plane";
+    static final String RESOURCE = "permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01";
     static final String JWT_BEARER = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer";
-    static final String BILLING = "permguard://acme.com/global/eu-west-1/authority-plane/tenants/application/workload/billing";
+    static final String BILLING = "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/workload/billing";
     /** What the lab's source maps an external PKI's certificate to, named by the PKI's own names alone. */
-    static final String ORDERS = "permguard://acme.com/global/eu-west-1/application/orders";
+    static final String ORDERS = "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/application/orders";
 
     private Fakes() {}
 
@@ -197,7 +197,7 @@ final class Fakes {
                 if (down) {
                     answer(exchange, downStatus, "{\"code\":\"unavailable\",\"message\":\"down\"}", Map.of());
                 } else if (exchange.getRequestURI().getPath().equals("/.well-known/permguard-platform")) {
-                    answer(exchange, 200, "{\"version\":1,\"platform\":\"permguard://acme.com/global/eu-west-1/platform-plane\","
+                    answer(exchange, 200, "{\"version\":1,\"platform\":\"permguard://acme.com/global/eu-west-1/platform/platform-plane\","
                             + "\"org\":\"acme.com\",\"partition\":\"global\",\"authority\":{\"identifier\":\"" + authority
                             + "\",\"url\":\"" + (authorityUrl == null ? url : authorityUrl) + "\",\"issuer\":\"" + issuer + "\"},\"audit\":{},\"inventory\":{},"
                             + "\"infrastructure\":{\"sources\":[{\"name\":\"local\",\"kind\":\"x509\"}]},"

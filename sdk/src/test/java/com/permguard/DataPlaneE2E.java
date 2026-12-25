@@ -87,11 +87,11 @@ class DataPlaneE2E {
             var empty = ask("alice").requestNonce("").build();
             assertEquals("unauthenticated", assertThrows(Refusal.class, () -> client.evaluate(empty)).code());
 
-            // The tenant beside the zone: `application`, the zone's own, decides as when left out;
+            // The tenant beside the zone: `platform`, the zone's own, decides as when left out;
             // another tenant holds no such zone, and this plane does not serve it.
-            assertTrue(client.evaluate(ask("alice").tenant("application").build()).decision(),
+            assertTrue(client.evaluate(ask("alice").tenant("platform").build()).decision(),
                     "alice reads, the tenant named");
-            var elsewhere = ask("alice").tenant("0198f2aa-0000-7000-8000-000000000077").build();
+            var elsewhere = ask("alice").tenant("1048293746102977").build();
             assertEquals("ledger_not_served",
                     assertThrows(Refusal.class, () -> client.evaluate(elsewhere)).code());
 
@@ -118,7 +118,7 @@ class DataPlaneE2E {
      * a DPoP-bound token with its proof on the TLS server's listeners and a certificate-bound one
      * beside the certificate on the mutual-TLS server's, over HTTP and gRPC. {@code E2E_<server>_CERT}
      * is a person's, the development developer's; {@code E2E_<server>_WORKLOAD_CERT} is the workload
-     * {@code …/tenants/application/workload/sdk}'s, whose identity admits the development CA's
+     * {@code …/platform/identity-pool/default/workload/sdk}'s, whose identity admits the development CA's
      * Identity Source and holds {@code evaluator} on every data plane.
      */
     @Test

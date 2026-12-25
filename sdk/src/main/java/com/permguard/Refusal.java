@@ -49,6 +49,7 @@ public final class Refusal extends RuntimeException {
     private final String code;
     private final Integer httpStatus;
     private final Status.Code grpcCode;
+    private final Reason reason;
 
     Refusal(
             String errorClass,
@@ -57,11 +58,23 @@ public final class Refusal extends RuntimeException {
             Integer httpStatus,
             Status.Code grpcCode,
             Throwable cause) {
+        this(errorClass, code, message, httpStatus, grpcCode, cause, null);
+    }
+
+    Refusal(
+            String errorClass,
+            String code,
+            String message,
+            Integer httpStatus,
+            Status.Code grpcCode,
+            Throwable cause,
+            Reason reason) {
         super(code == null || code.isEmpty() ? message : code + ": " + message, cause);
         this.errorClass = errorClass;
         this.code = code;
         this.httpStatus = httpStatus;
         this.grpcCode = grpcCode;
+        this.reason = reason;
     }
 
     static Refusal timeout(Throwable cause) {
@@ -115,4 +128,9 @@ public final class Refusal extends RuntimeException {
     public String code() { return code; }
     public Integer httpStatus() { return httpStatus; }
     public Status.Code grpcCode() { return grpcCode; }
+    /**
+     * Why a text is not the canonical form it was read as, for a refusal of a Permguard ID, a prefix, a
+     * reference, a name, a tenant or a SPIFFE ID; {@code null} for any other refusal.
+     */
+    public Reason reason() { return reason; }
 }

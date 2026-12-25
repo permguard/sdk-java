@@ -8,27 +8,30 @@ import java.util.List;
 import java.util.regex.Pattern;
 
 /**
- * A reference to what a Plane holds: the Plane's identifier, then {@code tenants/{tenant}}, then, on a
- * Control or Data Plane only, the resource profile {@code profile/native} and {@code zones/{zone}},
- * then, on a Control Plane only, {@code ledgers/{ledger}} and an optional {@code @{ref}}:
- * {@code permguard://acme.com/global/eu-west-1/control-plane/billing/tenants/application/profile/native/zones/delivery/ledgers/release-pipeline}.
+ * What a Plane holds, named below its Permguard ID: the Plane's identifier, then {@code tenants/{tenant}},
+ * then, on a Control or Data Plane only, the resource profile {@code profile/native} and
+ * {@code zones/{zone}}, then, on a Control Plane only, {@code ledgers/{ledger}} and an optional
+ * {@code @{ref}}:
+ * {@code permguard://acme.com/global/eu-west-1/platform/control-plane/billing/tenants/platform/profile/native/zones/delivery/ledgers/release-pipeline}.
  * {@code native} is the one profile: another, none where a zone follows, or {@code profile/*} is
  * refused {@code invalid_argument}, never read as {@code native}.
  */
 public final class Reference {
     private static final Pattern CATALOG_NAME = Pattern.compile("[a-z][a-z0-9_-]{1,61}[a-z0-9]");
     private static final Pattern REF_SEGMENT = Pattern.compile("[a-z]([a-z0-9_-]{0,61}[a-z0-9])?");
-    private static final List<String> PLANES =
-            List.of("authority-plane", "audit-plane", "inventory-plane", "control-plane", "data-plane");
+    private static final int REF_LONGEST = 255;
+    private static final String NATIVE = "native";
+    private static final List<Kind> PLANES =
+            List.of(Kind.AUTHORITY_PLANE, Kind.AUDIT_PLANE, Kind.INVENTORY_PLANE, Kind.CONTROL_PLANE, Kind.DATA_PLANE);
 
     private final String text;
     private final Identifier identifier;
-    private final String tenant;
+    private final Tenant tenant;
     private final String zone;
     private final String ledger;
     private final String ref;
 
-    private Reference(String text, Identifier identifier, String tenant, String zone, String ledger, String ref) {
+    private Reference(String text, Identifier identifier, Tenant tenant, String zone, String ledger, String ref) {
         this.text = text;
         this.identifier = identifier;
         this.tenant = tenant;
@@ -39,67 +42,85 @@ public final class Reference {
 
     /** The reference {@code text} names, refused {@code invalid_argument} unless it is in canonical form. */
     public static Reference parse(String text) {
-        String rest = Identifier.front(text);
-        Identifier.check(text, rest != null, "a reference names a Plane and a tenant");
-        int at = rest.indexOf('@');
-        String path = at < 0 ? rest : rest.substring(0, at);
-        Identifier.check(text, !path.endsWith("/"), "no trailing `/`");
-        String[] segments = path.split("/", -1);
-        Identifier.check(text, segments.length >= 4 && PLANES.contains(segments[3]),
-                "a reference starts with an Authority, Audit, Inventory, Control or Data Plane");
-        String kind = segments[3];
-        int named = switch (kind) {
-            case "control-plane", "data-plane" -> 1;
-            case "authority-plane" -> 0;
-            default -> segments.length > 4 && !segments[4].equals("tenants") ? 1 : 0;
-        };
-        Identifier.check(text, segments.length >= 4 + named, "a " + kind + " always has a name");
-        String[] plane = Arrays.copyOfRange(segments, 0, 4 + named);
-        String[] below = Arrays.copyOfRange(segments, 4 + named, segments.length);
-        Identifier identifier = Identifier.of(text, plane);
-        Identifier.check(text, below.length >= 2 && below[0].equals("tenants") && Identifier.isTenant(below[1]),
-                "a reference names its tenant: tenants/{tenant}");
-        String[] after = Arrays.copyOfRange(below, 2, below.length);
-        String zone = null;
-        String ledger = null;
-        if (after.length > 0) {
-            // Only a Control or Data Plane holds zones, each under `profile/native`, and only a
-            // Control Plane a zone's ledgers.
-            Identifier.check(text, kind.equals("control-plane") || kind.equals("data-plane"),
-                    "only a Control or Data Plane takes a profile and zones");
-            Identifier.check(text, after.length >= 2 && after[0].equals("profile") && after[1].equals("native"),
-                    "a zone follows the resource profile `profile/native`, the only one");
-            Identifier.check(text, (after.length == 4 || after.length == 6) && after[2].equals("zones"),
-                    "the profile is followed by zones/{zone}");
-            zone = catalog(text, after[3], "zone");
-            if (after.length == 6) {
-                Identifier.check(text, kind.equals("control-plane") && after[4].equals("ledgers"),
-                        "ledgers/{ledger} only below a Control Plane's zone");
-                ledger = catalog(text, after[5], "ledger");
+        try {
+            String[] split = Grammar.split(text, Identifier.SCHEME, Reason.SCHEME);
+            String path = split[1];
+            Grammar.check(path != null, Reason.SHAPE);
+            String[] all = path.split("/", -1);
+            Grammar.check(all.length >= 4, Reason.SHAPE);
+            // The tenant is read first, so that a text of the form before Permguard IDs is refused for its
+            // missing tenant; the Plane's identifier ends where its kind says.
+            Grammar.tenantSegment(all[2]);
+            Kind kind = Kind.of(all[3]);
+            Grammar.check(kind != null, Reason.KIND);
+            String[] own = Arrays.copyOfRange(all, 0, Math.min(kind.naming() == Kind.Naming.NEVER ? 4 : 5, all.length));
+            for (String segment : own) {
+                Grammar.check(!segment.isEmpty(), Reason.EMPTY_SEGMENT);
             }
+            Identifier plane = Identifier.of(split[0], own);
+            return below(text, plane, path.substring(String.join("/", own).length()));
+        } catch (Grammar.Invalid invalid) {
+            throw Grammar.refused("a reference", String.valueOf(text), invalid.reason);
         }
-        String ref = null;
-        if (at >= 0) {
-            ref = rest.substring(at + 1);
-            Identifier.check(text, ledger != null, "a ref only after a ledger");
-            Identifier.check(text, !ref.isEmpty() && ref.length() <= 255, "a ref of 1 to 255 characters");
-            for (String segment : ref.split("/", -1)) {
-                Identifier.check(text, REF_SEGMENT.matcher(segment).matches(), "a ref's segments are [a-z0-9_-]");
-            }
-        }
-        return new Reference(text, identifier, below[1], zone, ledger, ref);
     }
 
-    private static String catalog(String text, String value, String what) {
-        Identifier.check(text, Identifier.isUuid(value) || CATALOG_NAME.matcher(value).matches(),
-                "a " + what + " is a catalog name or an id in lower case");
+    /** The reference whose Plane is {@code plane} and whose text after it is {@code below}, {@code /} first. */
+    private static Reference below(String text, Identifier plane, String below) {
+        int at = below.indexOf('@');
+        String path = at < 0 ? below : below.substring(0, at);
+        String ref = at < 0 ? null : below.substring(at + 1);
+        Grammar.check(!path.endsWith("/"), Reason.TRAILING_SLASH);
+        Grammar.check(PLANES.contains(plane.kind()), Reason.NOT_A_PLANE);
+        Grammar.check(path.startsWith("/"), Reason.SHAPE);
+        String[] parts = Grammar.segments(path.substring(1));
+        Grammar.check(parts.length >= 2 && parts[0].equals(Grammar.TENANTS), Reason.SHAPE);
+        Tenant tenant = Tenant.of(parts[1]);
+        Grammar.check(tenant != null, Reason.TENANT);
+        boolean holdsZones = plane.kind() == Kind.CONTROL_PLANE || plane.kind() == Kind.DATA_PLANE;
+        boolean holdsLedgers = plane.kind() == Kind.CONTROL_PLANE;
+        List<String> after = List.of(parts).subList(2, parts.length);
+        String zone = null;
+        String ledger = null;
+        if (!after.isEmpty()) {
+            // Only a Control or Data Plane holds zones, each under `profile/native`, and only a Control
+            // Plane a zone's ledgers.
+            Grammar.check(holdsZones || !after.get(0).equals("profile"), Reason.PROFILE_NOT_HERE);
+            Grammar.check(!(holdsZones && after.get(0).equals("zones")), Reason.PROFILE_REQUIRED);
+            Grammar.check(!(after.get(0).equals("profile") && after.size() >= 2 && !after.get(1).equals(NATIVE)),
+                    Reason.PROFILE_OTHER);
+            boolean native4 = holdsZones && after.size() == 4;
+            boolean native6 = holdsLedgers && after.size() == 6 && after.get(4).equals("ledgers");
+            Grammar.check((native4 || native6) && after.get(0).equals("profile") && after.get(2).equals("zones"),
+                    Reason.SHAPE);
+            zone = catalog(after.get(3));
+            if (native6) ledger = catalog(after.get(5));
+        }
+        if (ref != null) {
+            Grammar.check(ledger != null, Reason.SHAPE);
+            Grammar.check(isRef(ref), Reason.REF_NAME);
+        }
+        return new Reference(text, plane, tenant, zone, ledger, ref);
+    }
+
+    /** A zone or a ledger: its id, a UUID in lower case, or a name the catalog accepts. */
+    private static String catalog(String value) {
+        Grammar.check(Grammar.isUuid(value) || CATALOG_NAME.matcher(value).matches(), Reason.CATALOG_NAME);
         return value;
+    }
+
+    /** A ref: {@code /}-separated segments of {@code a-z 0-9 - _}, each starting with a letter, 1 to 255 bytes in all. */
+    private static boolean isRef(String ref) {
+        if (ref.isEmpty() || Grammar.bytes(ref) > REF_LONGEST) return false;
+        for (String segment : ref.split("/", -1)) {
+            if (!REF_SEGMENT.matcher(segment).matches()) return false;
+        }
+        return true;
     }
 
     /** The Plane that holds what the reference names: what a token's {@code resource} is. */
     public Identifier identifier() { return identifier; }
     /** The tenant. */
-    public String tenant() { return tenant; }
+    public Tenant tenant() { return tenant; }
     /** The zone, by name or id, {@code null} when the reference stops at the tenant. */
     public String zone() { return zone; }
     /** The ledger, by name or id, {@code null} when there is none. */

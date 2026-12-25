@@ -3,100 +3,133 @@
 
 package com.permguard;
 
-import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
-import java.util.List;
-import java.util.Map;
-import java.util.regex.Pattern;
+import java.util.Objects;
 
 /**
- * A workload identifier in its one canonical form, {@code permguard://{org}/{partition}/{region}/{kind}[/{name}]},
- * with a tenant and a principal for the identifiers under {@code authority-plane/tenants/} and
- * {@code application/tenants/}. Any other spelling is refused, never normalised: {@link #parse}
- * throws a {@link Refusal} of code {@link Refusal#INVALID_ARGUMENT}.
+ * A Permguard ID in its one canonical form: a Plane, a Host, an identity pool, or an object of a pool.
+ *
+ * <pre>
+ * permguard://{org}/{partition}/{region}/{tenant}/{kind}                                  a singleton
+ * permguard://{org}/{partition}/{region}/{tenant}/{kind}/{name}                           an instance
+ * permguard://{org}/{partition}/{region}/{tenant}/identity-pool/{pool}/{object-kind}/{id} a pool's object
+ * </pre>
+ *
+ * The tenant is always the fourth segment, {@code platform} or an Account ID, and the kind the fifth.
+ * Any other spelling is refused, never normalised: {@link #parse} throws a {@link Refusal} of code
+ * {@link Refusal#INVALID_ARGUMENT} whose {@link Refusal#reason()} says why. The constructors check what
+ * the parser checks, so every {@code Identifier} is valid.
  */
 public final class Identifier {
-    static final String SCHEME = "permguard://";
-    static final int MAX_BYTES = 2048;
-
-    private static final Pattern UUID =
-            Pattern.compile("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}");
-    private static final Pattern SEGMENT = Pattern.compile("[a-z0-9][a-z0-9-]{0,62}");
-    private static final Pattern LABEL = Pattern.compile("[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?");
-    private static final List<String> PRINCIPALS = List.of("identity", "workload");
-
-    /** Whether a kind's identifier takes a name: always, never, or only an Audit or Inventory Plane's successor. */
-    enum Naming { ALWAYS, NEVER, SUCCESSOR }
-
-    /** The kinds, always the fourth segment, and how each is named. */
-    static final Map<String, Naming> KINDS = Map.of(
-            "platform-plane", Naming.NEVER,
-            "authority-plane", Naming.NEVER,
-            "audit-plane", Naming.SUCCESSOR,
-            "inventory-plane", Naming.SUCCESSOR,
-            "control-plane", Naming.ALWAYS,
-            "data-plane", Naming.ALWAYS,
-            "host", Naming.ALWAYS,
-            "application", Naming.ALWAYS,
-            "tenant-plane", Naming.NEVER,
-            // An unfederated Host: named by its host_id, as a Host is, and admitted nowhere a Host is.
-            "infrastructure-host", Naming.ALWAYS);
+    /** The scheme of every Permguard ID, prefix and reference. */
+    public static final String SCHEME = "permguard://";
+    /** The scheme of the SPIFFE ID a Permguard ID maps to. */
+    public static final String SPIFFE_SCHEME = "spiffe://";
+    /** The longest identifier, prefix or reference, in bytes, as a SPIFFE ID. */
+    public static final int MAX_BYTES = 2048;
 
     private final String text;
-    private final String org;
-    private final String partition;
-    private final String region;
-    private final String kind;
-    private final String tenant;
-    private final String principal;
-    private final String name;
+    private final Scope scope;
+    private final Tenant tenant;
+    private final Kind kind;
+    private final Name name;
+    private final ObjectKind objectKind;
+    private final Name objectId;
 
-    private Identifier(String org, String partition, String region, String kind,
-            String tenant, String principal, String name) {
-        this.org = org;
-        this.partition = partition;
-        this.region = region;
-        this.kind = kind;
+    private Identifier(Scope scope, Tenant tenant, Kind kind, Name name, ObjectKind objectKind, Name objectId) {
+        this.scope = scope;
         this.tenant = tenant;
-        this.principal = principal;
+        this.kind = kind;
         this.name = name;
-        var path = new StringBuilder(SCHEME).append(org).append('/').append(partition)
-                .append('/').append(region).append('/').append(kind);
-        if (tenant != null) path.append("/tenants/").append(tenant);
-        if (principal != null) path.append('/').append(principal);
-        if (name != null) path.append('/').append(name);
-        this.text = path.toString();
+        this.objectKind = objectKind;
+        this.objectId = objectId;
+        this.text = canonical(scope, tenant, kind, name, objectKind, objectId);
     }
 
-    /** The identifier {@code text} names, refused {@code invalid_argument} unless it is in canonical form. */
+    /** The Permguard ID {@code text} names, refused {@code invalid_argument} unless it is in canonical form. */
     public static Identifier parse(String text) {
-        String path = front(text);
-        if (path == null || path.endsWith("/")) throw refused(text, "an identifier has a path and no trailing `/`");
-        return of(text, path.split("/", -1));
+        try {
+            String[] split = Grammar.split(text, SCHEME, Reason.SCHEME);
+            String path = split[1];
+            Grammar.check(path != null, Reason.SHAPE);
+            Grammar.check(!path.endsWith("/"), Reason.TRAILING_SLASH);
+            return of(split[0], Grammar.segments(path));
+        } catch (Grammar.Invalid invalid) {
+            throw Grammar.refused("an identifier", String.valueOf(text), invalid.reason);
+        }
     }
 
-    /** The trust domain. */
-    public String org() { return org; }
-    /** {@code global}, or the UUID of a dedicated partition. */
-    public String partition() { return partition; }
-    /** Where the workload was created. */
-    public String region() { return region; }
-    /** What the workload is: {@code data-plane}, {@code application}, … */
-    public String kind() { return kind; }
-    /** The tenant of a principal or of a tenant's application, else {@code null}. */
-    public String tenant() { return tenant; }
-    /** {@code identity} or {@code workload} for a principal, else {@code null}. */
-    public String principal() { return principal; }
-    /** The name, {@code null} for a kind one per partition. */
-    public String name() { return name; }
+    /**
+     * The Permguard ID a SPIFFE ID maps to: {@code spiffe://{org}/{partition}/{region}/{tenant}/…}, the
+     * Permguard ID's path under the trust domain {@code {org}}. Any other SPIFFE ID is refused: it maps to
+     * a Permguard ID only through an Identity Source's rules.
+     */
+    public static Identifier fromSpiffe(String text) {
+        String noun = "the SPIFFE ID of a Permguard ID";
+        if (text != null && Grammar.bytes(text) > MAX_BYTES) throw Grammar.refused(noun, text, Reason.TOO_LONG);
+        if (text == null || !text.startsWith(SPIFFE_SCHEME)) {
+            throw Grammar.refused(noun, String.valueOf(text), Reason.SPIFFE_SCHEME);
+        }
+        try {
+            return parse(SCHEME + text.substring(SPIFFE_SCHEME.length()));
+        } catch (Refusal refusal) {
+            throw Grammar.refused(noun, text, refusal.reason());
+        }
+    }
 
-    /** The segments after {@code {org}/{partition}/}, as a prefix compares them. */
-    List<String> path() {
-        var path = new java.util.ArrayList<>(List.of(region, kind));
-        if (tenant != null) path.addAll(List.of("tenants", tenant));
-        if (principal != null) path.add(principal);
-        if (name != null) path.add(name);
-        return path;
+    /** A singleton of {@code scope}, the tenant {@code platform}'s: the Platform, Authority or Tenant Plane. */
+    public static Identifier singleton(Scope scope, Kind kind) {
+        return assemble(scope, Tenant.PLATFORM, kind, null, null, null);
+    }
+
+    /**
+     * An instance of {@code tenant}, named {@code name}: a Control, Data, Audit or Inventory Plane, a Host
+     * or an identity pool. Refused for a singleton, for a kind only {@code platform} has under an Account
+     * ID, and for a Host's name that is not a UUID v7.
+     */
+    public static Identifier instance(Scope scope, Tenant tenant, Kind kind, Name name) {
+        return assemble(scope, tenant, kind, name, null, null);
+    }
+
+    /** The identity pool {@code pool} of {@code tenant}: every tenant has pools. */
+    public static Identifier identityPool(Scope scope, Tenant tenant, Name pool) {
+        return assemble(scope, tenant, Kind.IDENTITY_POOL, pool, null, null);
+    }
+
+    /** The object {@code id} of kind {@code objectKind} in the pool {@code pool} of {@code tenant}. */
+    public static Identifier poolObject(Scope scope, Tenant tenant, Name pool, ObjectKind objectKind, Name id) {
+        return assemble(scope, tenant, Kind.IDENTITY_POOL, pool, objectKind, id);
+    }
+
+    /** The SPIFFE ID of this Permguard ID: its path under the trust domain {@code {org}}. */
+    public String toSpiffe() {
+        return SPIFFE_SCHEME + text.substring(SCHEME.length());
+    }
+
+    /** {@code {org}/{partition}/{region}}: where the resource was created. */
+    public Scope scope() { return scope; }
+    /** The trust domain. */
+    public String org() { return scope.org(); }
+    /** {@code global}, or the UUID of a dedicated partition. */
+    public String partition() { return scope.partition(); }
+    /** Where the resource was created. */
+    public String region() { return scope.region(); }
+    /** Who the resource is of: always present, the fourth segment. */
+    public Tenant tenant() { return tenant; }
+    /** What the resource is: the fifth segment. */
+    public Kind kind() { return kind; }
+    /** The sixth segment: an instance's name, or the pool of an {@code identity-pool}; {@code null} for a singleton. */
+    public Name name() { return name; }
+    /** The pool, only under {@code identity-pool}; else {@code null}. */
+    public Name pool() { return kind == Kind.IDENTITY_POOL ? name : null; }
+    /** The object kind, only below {@code identity-pool/{pool}}; else {@code null}. */
+    public ObjectKind objectKind() { return objectKind; }
+    /** The object's id, only below {@code identity-pool/{pool}}; else {@code null}. */
+    public Name objectId() { return objectId; }
+
+    /** The identifier this one lies below: a pool object's pool; {@code null} for any other. */
+    public Identifier parent() {
+        return objectKind == null ? null : new Identifier(scope, tenant, kind, name, null, null);
     }
 
     @Override
@@ -110,93 +143,89 @@ public final class Identifier {
     @Override
     public int hashCode() { return text.hashCode(); }
 
-    /** The identifier of {@code org} whose segments after it are {@code segments}. */
-    static Identifier of(String text, String[] segments) {
-        if (segments.length < 4 || Arrays.asList(segments).contains("")) {
-            throw refused(text, "an identifier is {org}/{partition}/{region}/{kind}[/…], no segment empty");
-        }
-        String org = segments[0];
-        String partition = segments[1];
-        String region = segments[2];
-        String kind = segments[3];
-        if (!isPartition(partition)) throw refused(text, "the partition is `global` or a UUID in lower case");
-        if (!SEGMENT.matcher(region).matches()) throw refused(text, "the region is [a-z0-9-], 1 to 63 characters");
-        Naming naming = KINDS.get(kind);
-        if (naming == null) throw refused(text, "`" + kind + "` is not a kind");
+    /** The identifier of {@code org} whose segments after it are {@code segments}, or {@link Grammar.Invalid}. */
+    static Identifier of(String org, String[] segments) {
+        Grammar.check(segments.length >= 3, Reason.SHAPE);
+        Grammar.check(Grammar.isPartition(segments[0]), Reason.PARTITION);
+        Grammar.check(Grammar.isSegment(segments[1]), Reason.SEGMENT);
+        Tenant tenant = Grammar.tenantSegment(segments[2]);
+        Grammar.check(segments.length >= 4, Reason.SHAPE);
+        Kind kind = Grammar.kindOf(segments[3], tenant);
         String[] tail = Arrays.copyOfRange(segments, 4, segments.length);
-        if (kind.equals("authority-plane") && tail.length == 4) {
-            check(text, tail[0].equals("tenants") && isTenant(tail[1]) && PRINCIPALS.contains(tail[2])
-                    && isName(tail[3]), "a principal is tenants/{tenant}/{identity|workload}/{name}");
-            return new Identifier(org, partition, region, kind, tail[1], tail[2], tail[3]);
+        Name name = null;
+        ObjectKind objectKind = null;
+        Name objectId = null;
+        if (kind == Kind.IDENTITY_POOL) {
+            switch (tail.length) {
+                case 0 -> throw Grammar.invalid(Reason.POOL_REQUIRED);
+                case 1 -> name = Name.read(tail[0]);
+                case 2 -> throw Grammar.invalid(
+                        ObjectKind.of(tail[1]) != null ? Reason.OBJECT_ID_REQUIRED : Reason.OBJECT_KIND);
+                case 3 -> {
+                    name = Name.read(tail[0]);
+                    objectKind = ObjectKind.of(tail[1]);
+                    Grammar.check(objectKind != null, Reason.OBJECT_KIND);
+                    objectId = Name.read(tail[2]);
+                }
+                default -> throw Grammar.invalid(Reason.SHAPE);
+            }
+        } else if (tail.length == 0) {
+            Grammar.check(kind.naming() == Kind.Naming.NEVER, Reason.NAME_REQUIRED);
+        } else {
+            Grammar.check(kind.naming() == Kind.Naming.ALWAYS, Reason.NAME_REFUSED);
+            if (tail.length == 1) {
+                name = kind.namedByHostId() ? hostId(tail[0]) : Name.read(tail[0]);
+            } else {
+                throw Grammar.invalid(ObjectKind.of(tail[1]) != null ? Reason.OBJECT_OUTSIDE_POOL : Reason.SHAPE);
+            }
         }
-        if (kind.equals("application") && tail.length == 3) {
-            check(text, tail[0].equals("tenants") && isTenant(tail[1]) && !tail[1].equals("administration")
-                    && isName(tail[2]), "a tenant's application is tenants/{tenant}/{name}, never of `administration`");
-            return new Identifier(org, partition, region, kind, tail[1], null, tail[2]);
+        return check(new Scope(org, segments[0], segments[1]), tenant, kind, name, objectKind, objectId);
+    }
+
+    /** A Host's name, its {@code host_id}: refused as that, whatever else is wrong with it. */
+    private static Name hostId(String text) {
+        try {
+            return Name.read(text);
+        } catch (Grammar.Invalid invalid) {
+            throw Grammar.invalid(Reason.HOST_NAME);
         }
-        if (tail.length == 0) {
-            check(text, naming != Naming.ALWAYS, "a " + kind + " always has a name");
-            return new Identifier(org, partition, region, kind, null, null, null);
+    }
+
+    /** The identifier of these parts, refused as an identifier when the grammar's rules do not hold for them. */
+    private static Identifier assemble(Scope scope, Tenant tenant, Kind kind, Name name, ObjectKind objectKind,
+            Name objectId) {
+        Objects.requireNonNull(scope, "scope");
+        Objects.requireNonNull(tenant, "tenant");
+        Objects.requireNonNull(kind, "kind");
+        try {
+            return check(scope, tenant, kind, name, objectKind, objectId);
+        } catch (Grammar.Invalid invalid) {
+            throw Grammar.refused("an identifier", canonical(scope, tenant, kind, name, objectKind, objectId),
+                    invalid.reason);
         }
-        check(text, tail.length == 1 && naming != Naming.NEVER && isName(tail[0]),
-                naming == Naming.NEVER ? "a " + kind + " takes no name" : "a name is one segment of [a-z0-9-], never `tenants`");
-        if (kind.equals("host") || kind.equals("infrastructure-host")) check(text, UUID.matcher(tail[0]).matches(), "a host's name is its host_id, a UUID");
-        return new Identifier(org, partition, region, kind, null, null, tail[0]);
     }
 
-    /**
-     * The path after {@code permguard://}, its org checked and kept as the first segment; {@code null}
-     * when there is no path. The checks every form shares: the bound, the scheme, no {@code %},
-     * {@code *}, query or fragment.
-     */
-    static String front(String text) {
-        if (text == null) throw refused("null", "no text");
-        if (text.getBytes(StandardCharsets.UTF_8).length > MAX_BYTES) throw refused(text, "longer than 2048 bytes");
-        if (!text.startsWith(SCHEME)) throw refused(text, "the scheme is `permguard://`, in lower case");
-        String rest = text.substring(SCHEME.length());
-        for (char c : new char[] {'%', '*', '?', '#'}) {
-            if (rest.indexOf(c) >= 0) throw refused(text, "`" + c + "` is never in an identifier");
+    /** The one place that checks the rules of the grammar on parts, for the parser and the constructors alike. */
+    private static Identifier check(Scope scope, Tenant tenant, Kind kind, Name name, ObjectKind objectKind,
+            Name objectId) {
+        Grammar.check(!kind.platformOnly() || tenant.isPlatform(), Reason.PLATFORM_KIND);
+        if (kind.naming() == Kind.Naming.NEVER) {
+            Grammar.check(name == null, Reason.NAME_REFUSED);
+        } else {
+            Grammar.check(name != null, kind == Kind.IDENTITY_POOL ? Reason.POOL_REQUIRED : Reason.NAME_REQUIRED);
         }
-        int slash = rest.indexOf('/');
-        String org = slash < 0 ? rest : rest.substring(0, slash);
-        if (!isOrg(org)) throw refused(text, "the org is a DNS name in lower case: no port, no user, no trailing dot");
-        return slash < 0 ? null : rest;
+        Grammar.check(!kind.namedByHostId() || name.isUuid(), Reason.HOST_NAME);
+        Grammar.check(objectKind == null || kind == Kind.IDENTITY_POOL, Reason.OBJECT_OUTSIDE_POOL);
+        Grammar.check((objectKind == null) == (objectId == null), Reason.OBJECT_ID_REQUIRED);
+        return new Identifier(scope, tenant, kind, name, objectKind, objectId);
     }
 
-    static boolean isOrg(String text) {
-        if (text.length() > 253) return false;
-        String[] labels = text.split("\\.", -1);
-        for (String label : labels) {
-            if (!LABEL.matcher(label).matches()) return false;
-        }
-        return !labels[labels.length - 1].chars().allMatch(Character::isDigit);
-    }
-
-    static boolean isPartition(String text) {
-        return text.equals("global") || UUID.matcher(text).matches();
-    }
-
-    static boolean isTenant(String text) {
-        return text.equals("administration") || text.equals("application") || UUID.matcher(text).matches();
-    }
-
-    static boolean isUuid(String text) {
-        return UUID.matcher(text).matches();
-    }
-
-    static boolean isSegment(String text) {
-        return SEGMENT.matcher(text).matches();
-    }
-
-    static boolean isName(String text) {
-        return !text.equals("tenants") && SEGMENT.matcher(text).matches();
-    }
-
-    static void check(String text, boolean condition, String why) {
-        if (!condition) throw refused(text, why);
-    }
-
-    static Refusal refused(String text, String why) {
-        return new Refusal("validation", Refusal.INVALID_ARGUMENT, text + ": " + why, null, null, null);
+    /** The canonical text of these parts. */
+    private static String canonical(Scope scope, Tenant tenant, Kind kind, Name name, ObjectKind objectKind,
+            Name objectId) {
+        var text = new StringBuilder(SCHEME).append(scope).append('/').append(tenant).append('/').append(kind);
+        if (name != null) text.append('/').append(name);
+        if (objectKind != null) text.append('/').append(objectKind).append('/').append(objectId);
+        return text.toString();
     }
 }

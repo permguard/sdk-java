@@ -8,8 +8,8 @@ import java.util.List;
 /**
  * The selector of an element of a token's {@code authorization_details}: a {@link Resource} exactly,
  * a resource and everything under it ({@code …/*}), a tenant's native resources
- * ({@code plane/<plane>/tenant/<tenant>/profile/native/*}), or every tenant but {@code administration}
- * on a Plane ({@code plane/<plane>/tenant/*}). It covers resources segment by segment. A text that
+ * ({@code plane/<plane>/tenant/<tenant>/profile/native/*}), or every tenant on a Plane, {@code platform}
+ * included ({@code plane/<plane>/tenant/*}). It covers resources segment by segment. A text that
  * is not one is refused {@link Refusal#INVALID_SELECTOR}: another profile, none where a zone follows,
  * {@code profile/*}, and a {@code *} anywhere but at the end.
  */
@@ -22,7 +22,7 @@ public final class Selector {
         UNDER,
         /** A tenant's native resources on a Control or Data Plane: its zones and their ledgers. */
         NATIVE,
-        /** Every tenant but {@code administration} on a Plane. */
+        /** Every tenant on a Plane, {@code platform} included. */
         EVERY_TENANT
     }
 
@@ -52,7 +52,7 @@ public final class Selector {
         }
         if (parts.length == 6 && parts[0].equals("plane") && parts[2].equals("tenant") && parts[4].equals("profile")) {
             Resource.check(text, Resource.ZONE_PLANES.contains(parts[1]) && parts[5].equals("native")
-                    && Identifier.isTenant(parts[3]),
+                    && Tenant.of(parts[3]) != null,
                     "a Control or Data Plane's tenant, then `profile/native`, the only profile",
                     Refusal.INVALID_SELECTOR);
             return new Selector(text, Form.NATIVE, List.of(parts[1], parts[3]));
@@ -72,7 +72,7 @@ public final class Selector {
             case EXACTLY -> parts.equals(List.of("authority")) ? atOrAbove(parts, at) : parts.equals(at);
             case UNDER -> atOrAbove(parts, at);
             case NATIVE -> at.size() >= 3 && at.subList(0, 2).equals(parts);
-            case EVERY_TENANT -> at.size() >= 2 && at.get(0).equals(parts.get(0)) && !at.get(1).equals("administration");
+            case EVERY_TENANT -> at.size() >= 2 && at.get(0).equals(parts.get(0));
         };
     }
 

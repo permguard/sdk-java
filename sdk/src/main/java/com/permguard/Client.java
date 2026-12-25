@@ -21,7 +21,7 @@ import javax.net.ssl.X509TrustManager;
  *
  * <pre>{@code
  * var options = Client.Options.builder()
- *         .resource("permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01")
+ *         .resource("permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01")
  *         .credential(Credential.fromEnv())
  *         .build();
  * try (var client = new Client("grpcs://dp-01.billing.acme.internal:7443", options)) {
@@ -72,7 +72,7 @@ public final class Client implements AutoCloseable {
         String resource = options.resource;
         if (resource != null) {
             Identifier identifier = Identifier.parse(resource);
-            if (!identifier.kind().equals("data-plane")) {
+            if (identifier.kind() != Kind.DATA_PLANE) {
                 throw new Refusal("validation", Refusal.INVALID_ARGUMENT,
                         resource + ": a client asks a data plane, whose identifier is the resource", null, null, null);
             }
@@ -211,7 +211,7 @@ public final class Client implements AutoCloseable {
                 return this;
             }
             /**
-             * The data plane's identifier, {@code permguard://…/data-plane/<name>}: the destination
+             * The data plane's identifier, {@code permguard://…/{tenant}/data-plane/<name>}: the destination
              * its token is asked for. The SDK never takes it from what the server says.
              */
             public Builder resource(String identifier) { resource = Objects.requireNonNull(identifier); return this; }

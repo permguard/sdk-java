@@ -148,7 +148,7 @@ final class Platform {
         } catch (Refusal refusal) {
             throw malformed("`" + named + "` is not an identifier");
         }
-        if (!identifier.kind().equals("authority-plane") || identifier.name() != null) {
+        if (identifier.kind() != Kind.AUTHORITY_PLANE) {
             throw malformed(named + " is not the authority-plane");
         }
         if (!identifier.org().equals(org) || !identifier.partition().equals(partition)) {

@@ -153,8 +153,8 @@ class ClientTest {
         }
     }
 
-    /** A tenant other than {@code application}, which the test planes hold nothing of. */
-    private static final String ELSEWHERE = "0198f2aa-0000-7000-8000-000000000077";
+    /** A tenant other than {@code platform}, an Account ID, which the test planes hold nothing of. */
+    private static final String ELSEWHERE = "1048293746102977";
 
     /** The tenant beside the zone crosses to gRPC as written, and is empty when left out. */
     @Test

@@ -49,8 +49,8 @@ public final class Resource {
         String plane = parts[1];
         String[] rest = Arrays.copyOfRange(parts, 2, parts.length);
         if (rest.length == 0) return List.of(plane);
-        check(text, rest[0].equals("tenant") && rest.length >= 2 && Identifier.isTenant(rest[1]),
-                "a Plane is followed by tenant/<tenant>: `administration`, `application` or a UUID", code);
+        check(text, rest[0].equals("tenant") && rest.length >= 2 && Tenant.of(rest[1]) != null,
+                "a Plane is followed by tenant/<tenant>: `platform` or an Account ID, 16 decimal digits", code);
         String tenant = rest[1];
         String[] below = Arrays.copyOfRange(rest, 2, rest.length);
         if (below.length == 0) return List.of(plane, tenant);

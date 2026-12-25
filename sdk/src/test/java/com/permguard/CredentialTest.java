@@ -34,7 +34,7 @@ import org.junit.jupiter.api.io.TempDir;
  * not the one asked; each built-in credential, and an extension implementing the abstraction.
  */
 class CredentialTest {
-    private static final String ORDERS = "permguard://acme.com/global/eu-west-1/application/orders";
+    private static final String ORDERS = "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/application/orders";
     private static final Pdp.EvaluateRequest ASK = Pdp.EvaluateRequest.builder("acme", "main").build();
 
     @TempDir
@@ -164,7 +164,7 @@ class CredentialTest {
     @Test
     void aTokenThatIsNotTheOneAskedIsRefused() throws Exception {
         Map<String, java.util.function.Function<Map<String, Object>, Map<String, Object>>> tampers = Map.of(
-                "aud", claims -> { claims.put("aud", "permguard://acme.com/global/eu-west-1/data-plane/other"); return claims; },
+                "aud", claims -> { claims.put("aud", "permguard://acme.com/global/eu-west-1/platform/data-plane/other"); return claims; },
                 "iss", claims -> { claims.put("iss", "https://elsewhere"); return claims; },
                 "cnf", claims -> { claims.put("cnf", Map.of("jkt", "another")); return claims; },
                 "both", claims -> { claims.put("cnf", Map.of("jkt", "a", "x5t#S256", "b")); return claims; });
@@ -273,7 +273,7 @@ class CredentialTest {
     void expectIdentifierTrustsOnlyTheResource() throws Exception {
         try (var authority = new Fakes.Authority(pki);
                 var right = new Fakes.HttpPlane(pki, false, List.of(Fakes.RESOURCE));
-                var wrong = new Fakes.HttpPlane(pki, false, List.of("permguard://acme.com/global/eu-west-1/data-plane/other"))) {
+                var wrong = new Fakes.HttpPlane(pki, false, List.of("permguard://acme.com/global/eu-west-1/platform/data-plane/other"))) {
             var options = options(authority, certificate("orders", 3600)).expectIdentifier(true).build();
             try (var client = new Client(right.endpoint, options)) {
                 assertTrue(client.evaluate(ASK).decision());
@@ -310,9 +310,9 @@ class CredentialTest {
             assertEquals(Fakes.AUTHORITY, platform.document().authority().toString());
             authority.issuer = authority.url + "/issuer";
             assertEquals(authority.url + "/issuer", platform.document().issuer(), "a new issuer of the same one, followed");
-            authority.authority = "permguard://acme.com/global/eu-west-1/audit-plane";
+            authority.authority = "permguard://acme.com/global/eu-west-1/platform/audit-plane/default";
             assertEquals(Fakes.AUTHORITY, platform.document().authority().toString(), "a malformed document, not followed");
-            authority.authority = "permguard://acme.com/global/us-east-1/authority-plane";
+            authority.authority = "permguard://acme.com/global/us-east-1/platform/authority-plane";
             authority.issuer = authority.url + "/elsewhere";
             var held = platform.document();
             assertEquals(Fakes.AUTHORITY, held.authority().toString(),
@@ -343,7 +343,7 @@ class CredentialTest {
                     new java.util.concurrent.atomic.AtomicReference<>());
             assertEquals(Token.Type.BEARER, endpoint.exchangeCertificate().type(), "a certificate-bound token");
             assertEquals(1, authority.asks.size(), "the token asked of the Authority Plane read first");
-            authority.authority = "permguard://acme.com/global/us-east-1/authority-plane";
+            authority.authority = "permguard://acme.com/global/us-east-1/platform/authority-plane";
             authority.authorityUrl = other.url;
             endpoint.exchangeCertificate();
             assertEquals(2, authority.asks.size(), "the token asked of the Authority Plane held");
@@ -368,7 +368,7 @@ class CredentialTest {
         for (String document : List.of(
                 "{\"version\":1," + partition + ",\"authority\":{" + authority + "}}",
                 "{\"version\":1," + partition + ","
-                        + "\"platform\":\"permguard://acme.org/0198f2aa-0000-7000-8000-000000000010/r/audit-plane\","
+                        + "\"platform\":\"permguard://acme.org/0198f2aa-0000-7000-8000-000000000010/r/platform/audit-plane/default\","
                         + "\"infrastructure\":{\"sources\":\"none\"},"
                         + "\"authority\":{" + authority + ",\"history\":7},"
                         + "\"audit\":{\"identifier\":7,\"url\":\"http://audit\",\"history\":\"none\"},"
@@ -381,7 +381,7 @@ class CredentialTest {
             assertEquals("https://ap.acme.com:8443", read.url().toString(), document);
             assertEquals("https://ap.acme.com:8443", read.issuer(), document);
         }
-        String other = "permguard://acme.com/0198f2aa-0000-7000-8000-000000000010/eu-west-1/authority-plane";
+        String other = "permguard://acme.com/0198f2aa-0000-7000-8000-000000000010/eu-west-1/platform/authority-plane";
         for (var refused : List.of(
                 List.of("{" + partition + ",\"authority\":{" + authority + "}}", "not of version 1"),
                 List.of("{\"version\":2," + partition + ",\"authority\":{" + authority + "}}", "not of version 1"),
@@ -399,7 +399,7 @@ class CredentialTest {
                 List.of("{\"version\":1," + partition + ",\"authority\":{\"identifier\":\"not an identifier\"," + address
                         + "}}", "is not an identifier"),
                 List.of("{\"version\":1," + partition + ",\"authority\":{\"identifier\":"
-                        + "\"permguard://acme.com/global/eu-west-1/audit-plane\"," + address + "}}",
+                        + "\"permguard://acme.com/global/eu-west-1/platform/audit-plane/default\"," + address + "}}",
                         "is not the authority-plane"),
                 List.of("{\"version\":1," + partition + ",\"authority\":{\"identifier\":\"" + other + "\"," + address
                         + "}}", "is not of the document's org and partition"),
@@ -429,8 +429,8 @@ class CredentialTest {
      */
     @Test
     void aResourceOutsideThePlatformsPartitionIsRefused() throws Exception {
-        for (String resource : List.of("permguard://acme.org/global/eu-west-1/data-plane/billing-dp-01",
-                "permguard://acme.com/0198f2aa-0000-7000-8000-000000000010/eu-west-1/data-plane/billing-dp-01")) {
+        for (String resource : List.of("permguard://acme.org/global/eu-west-1/platform/data-plane/billing-dp-01",
+                "permguard://acme.com/0198f2aa-0000-7000-8000-000000000010/eu-west-1/platform/data-plane/billing-dp-01")) {
             try (var authority = new Fakes.Authority(pki); var plane = new Fakes.HttpPlane(pki, false, List.of());
                     var client = new Client(plane.endpoint, options(authority, certificate("orders", 3600))
                             .resource(resource).build())) {
@@ -528,9 +528,9 @@ class CredentialTest {
         assertEquals("usage: the Platform Plane's endpoint is an https:// address with no path, query, fragment or user: "
                 + "not \"https://p.acme.com/platform\"", path.getMessage());
         assertEquals(Refusal.INVALID_ARGUMENT, assertThrows(Refusal.class, () -> new Client("https://localhost:7443",
-                Client.Options.builder().resource("permguard://acme.com/global/eu-west-1/control-plane/billing").build())).code());
+                Client.Options.builder().resource("permguard://acme.com/global/eu-west-1/platform/control-plane/billing").build())).code());
         assertEquals(Refusal.INVALID_ARGUMENT, assertThrows(Refusal.class, () -> new Client("https://localhost:7443",
-                Client.Options.builder().resource("permguard://acme.com/global/eu-west-1/data-plane/billing-dp-01/tenants/application/profile/native/zones/invoices").build())).code());
+                Client.Options.builder().resource("permguard://acme.com/global/eu-west-1/platform/data-plane/billing-dp-01/tenants/platform/profile/native/zones/invoices").build())).code());
     }
 
     /** What a Plane checks, Header: a proof is signed with the credential's own key, of its algorithm. */
@@ -676,7 +676,7 @@ class CredentialTest {
             assertEquals(jkt, last.claims().path("cnf").path("jkt").asText());
         }
         var elsewhere = Credential.fromToken(jwt("{\"typ\":\"at+jwt\"}", "{\"aud\":\"permguard://acme.com/global/"
-                + "eu-west-1/data-plane/other\",\"exp\":" + (Instant.now().getEpochSecond() + 600) + ",\"cnf\":{\"jkt\":\""
+                + "eu-west-1/platform/data-plane/other\",\"exp\":" + (Instant.now().getEpochSecond() + 600) + ",\"cnf\":{\"jkt\":\""
                 + jkt + "\"}}"), proofKey(keys));
         var expired = Credential.fromToken(accessToken("{\"jkt\":\"" + jkt + "\"}", -5), proofKey(keys));
         try (var plane = new Fakes.HttpPlane(pki, false, List.of())) {
@@ -760,7 +760,7 @@ class CredentialTest {
             assertEquals("usage: the token given names no `aud`, the one Plane it is for: a string, or an array of one",
                     refusal.getMessage());
         }
-        var request = request("permguard://acme.com/global/eu-west-1/data-plane/other", TokenRequest.Binding.DPOP);
+        var request = request("permguard://acme.com/global/eu-west-1/platform/data-plane/other", TokenRequest.Binding.DPOP);
         var elsewhere = assertThrows(Refusal.class, () -> Credential.fromToken(listed, proofKey(keys)).token(request));
         assertEquals("usage: the token given is not for " + request.resource()
                 + ": its `aud` names another destination", elsewhere.getMessage());
@@ -1020,9 +1020,9 @@ class CredentialTest {
             }
         }
         var keys = Pki.keys("EC");
-        var twice = pki.issue(keys, List.of(), List.of(ORDERS, "permguard://acme.com/global/eu-west-1/application/invoices"), 3600);
+        var twice = pki.issue(keys, List.of(), List.of(ORDERS, "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/application/invoices"), 3600);
         Path[] files = pki.credential(directory, "twice", List.of(),
-                List.of(ORDERS, "permguard://acme.com/global/eu-west-1/application/invoices"), "EC", 3600);
+                List.of(ORDERS, "permguard://acme.com/global/eu-west-1/platform/identity-pool/default/application/invoices"), "EC", 3600);
         var refused = assertThrows(Refusal.class, () -> Credential.fromFiles(files[0], files[1]));
         assertEquals(Refusal.USAGE, refused.code());
         assertTrue(refused.getMessage().contains("names 2 Permguard IDs"), refused.getMessage());
