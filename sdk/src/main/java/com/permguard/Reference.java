@@ -5,6 +5,7 @@ package com.permguard;
 
 import java.util.Arrays;
 import java.util.List;
+import java.util.Objects;
 import java.util.regex.Pattern;
 
 /**
@@ -15,6 +16,9 @@ import java.util.regex.Pattern;
  * {@code permguard://acme.com/global/eu-west-1/platform/control-plane/billing/tenants/platform/profile/native/zones/delivery/ledgers/release-pipeline}.
  * {@code native} is the one profile: another, none where a zone follows, or {@code profile/*} is
  * refused {@code invalid_argument}, never read as {@code native}.
+ *
+ * <p>A reference is read with {@link #parse} or built from its parts with {@link #of}, which writes the
+ * canonical text and refuses what {@link #parse} refuses of it.
  */
 public final class Reference {
     private static final Pattern CATALOG_NAME = Pattern.compile("[a-z][a-z0-9_-]{1,61}[a-z0-9]");
@@ -62,6 +66,43 @@ public final class Reference {
         } catch (Grammar.Invalid invalid) {
             throw Grammar.refused("a reference", String.valueOf(text), invalid.reason);
         }
+    }
+
+    /** The reference to {@code tenant} on {@code plane}: {@code {plane}/tenants/{tenant}}. */
+    public static Reference of(PermguardId plane, Tenant tenant) {
+        return of(plane, tenant, null, null, null);
+    }
+
+    /** The reference to the zone {@code zone} of {@code tenant} on the Control or Data Plane {@code plane}. */
+    public static Reference of(PermguardId plane, Tenant tenant, String zone) {
+        return of(plane, tenant, zone, null, null);
+    }
+
+    /** The reference to the ledger {@code ledger} of the zone {@code zone} on the Control Plane {@code plane}. */
+    public static Reference of(PermguardId plane, Tenant tenant, String zone, String ledger) {
+        return of(plane, tenant, zone, ledger, null);
+    }
+
+    /**
+     * The reference to {@code tenant} on {@code plane}, and below it, in the native form, its {@code zone},
+     * the zone's {@code ledger} and the ledger's {@code ref}, each {@code null} when the reference stops
+     * before it: refused {@code invalid_argument} as {@link #parse} refuses the text it writes, such as a
+     * zone on a Plane that holds none, a ledger without its zone, or a ref without a ledger.
+     */
+    public static Reference of(PermguardId plane, Tenant tenant, String zone, String ledger, String ref) {
+        Objects.requireNonNull(plane, "plane");
+        Objects.requireNonNull(tenant, "tenant");
+        var text = new StringBuilder().append(plane).append('/').append(Grammar.TENANTS).append('/').append(tenant);
+        if (zone != null) text.append("/profile/").append(NATIVE).append("/zones/").append(zone);
+        if (ledger != null) text.append("/ledgers/").append(ledger);
+        if (ref != null) text.append('@').append(ref);
+        var reference = parse(text.toString());
+        // A part holding `/` or `@` could be read as another part: each part is read back as given.
+        boolean catalog = Objects.equals(zone, reference.zone) && Objects.equals(ledger, reference.ledger);
+        if (!catalog || !Objects.equals(ref, reference.ref)) {
+            throw Grammar.refused("a reference", text.toString(), catalog ? Reason.REF_NAME : Reason.CATALOG_NAME);
+        }
+        return reference;
     }
 
     /** The reference whose Plane is {@code plane} and whose text after it is {@code below}, {@code /} first. */

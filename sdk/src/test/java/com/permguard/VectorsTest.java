@@ -27,8 +27,9 @@ import org.junit.jupiter.api.Test;
  * {@code src/test/resources/vectors} and checked against it by {@code scripts/check-contract.sh}:
  * every accepted text reads as its parts and writes back unchanged, every refused one is refused
  * with its code, and with its reason for a Permguard ID, a prefix, a reference, a name or a SPIFFE ID;
- * every construction makes what the parser reads, and every selector covers exactly what the vectors
- * say (SEC-048, D-025).
+ * every construction, of an identifier, a prefix or a reference, makes what the parser reads, every
+ * generated name is read as written, and every selector covers exactly what the vectors say (SEC-048,
+ * D-025).
  */
 class VectorsTest {
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -148,6 +149,15 @@ class VectorsTest {
             assertEquals(text(entry, "org"), prefix.org(), input);
             assertEquals(text(entry, "partition"), prefix.partition(), input);
             assertEquals(strings(entry.get("segments")), prefix.segments(), input);
+            // The accessors read the segments at their fixed positions, absent where the prefix stops before them.
+            var segments = strings(entry.get("segments"));
+            String kind = segments.size() > 2 ? segments.get(2) : null;
+            boolean pool = "identity-pool".equals(kind);
+            assertEquals(segments.size() > 0 ? segments.get(0) : null, prefix.region(), input);
+            assertEquals(segments.size() > 1 ? segments.get(1) : null, string(prefix.tenant()), input);
+            assertEquals(kind, string(prefix.kind()), input);
+            assertEquals(pool && segments.size() > 3 ? segments.get(3) : null, string(prefix.pool()), input);
+            assertEquals(pool && segments.size() > 4 ? segments.get(4) : null, string(prefix.objectKind()), input);
             for (JsonNode covered : entry.get("covers")) {
                 assertTrue(prefix.covers(PermguardId.parse(covered.asText())), input + " covers " + covered);
             }
@@ -170,6 +180,10 @@ class VectorsTest {
             assertEquals(text(entry, "zone"), reference.zone(), input);
             assertEquals(text(entry, "ledger"), reference.ledger(), input);
             assertEquals(text(entry, "ref"), reference.ref(), input);
+            var built = Reference.of(reference.identifier(), reference.tenant(), reference.zone(), reference.ledger(),
+                    reference.ref());
+            assertEquals(input, built.toString(), input);
+            assertEquals(reference, built, input);
         }
         refusedForTheirReason(vectors, "references", Reference::parse);
     }
@@ -206,6 +220,90 @@ class VectorsTest {
                     ObjectKind.of(entry.get("object_kind").asText()), Name.parse(entry.get("id").asText()));
             default -> throw new AssertionError(entry + " names no constructor");
         };
+    }
+
+    /** What a prefix constructor makes of its parts is exactly the vectors' text, and it refuses what the crate refuses. */
+    @Test
+    void prefixConstructorsWriteTheVectorsText() throws Exception {
+        JsonNode construction = vectors("identifiers.json").get("prefix_construction");
+        JsonNode at = construction.get("scope");
+        var scope = new Scope(at.get("org").asText(), at.get("partition").asText(), at.get("region").asText());
+        assertFalse(construction.get("accepted").isEmpty());
+        for (JsonNode entry : construction.get("accepted")) {
+            var made = constructPrefix(scope, entry);
+            assertEquals(entry.get("text").asText(), made.toString(), entry.toString());
+            assertEquals(PermguardIdPrefix.parse(entry.get("text").asText()), made, entry.toString());
+            assertEquals(scope.region(), made.region(), entry.toString());
+            assertEquals(entry.has("tenant") ? entry.get("tenant").asText() : null, string(made.tenant()));
+            assertEquals(entry.has("kind") ? entry.get("kind").asText()
+                    : entry.has("pool") ? "identity-pool" : null, string(made.kind()), entry.toString());
+            assertEquals(entry.has("pool") ? entry.get("pool").asText() : null, string(made.pool()));
+            assertEquals(entry.has("object_kind") ? entry.get("object_kind").asText() : null,
+                    string(made.objectKind()));
+        }
+        assertFalse(construction.get("refused").isEmpty());
+        for (JsonNode entry : construction.get("refused")) {
+            var refusal = assertThrows(Refusal.class, () -> constructPrefix(scope, entry), entry.toString());
+            assertEquals(entry.get("code").asText(), refusal.code(), entry.toString());
+            assertEquals("validation", refusal.errorClass(), entry.toString());
+            assertEquals(entry.get("reason").asText(), refusal.reason().token(), entry.toString());
+        }
+    }
+
+    /** What the prefix constructor a vector names makes of its parts, each read by its own parser. */
+    private static PermguardIdPrefix constructPrefix(Scope scope, JsonNode entry) {
+        Tenant tenant = entry.has("tenant") ? Tenant.parse(entry.get("tenant").asText()) : null;
+        return switch (entry.get("constructor").asText()) {
+            case "for_scope" -> PermguardIdPrefix.forScope(scope);
+            case "for_tenant" -> PermguardIdPrefix.forTenant(scope, tenant);
+            case "for_instances" -> PermguardIdPrefix.forInstances(scope, tenant, Kind.of(entry.get("kind").asText()));
+            case "for_pool" -> PermguardIdPrefix.forPool(scope, tenant, Name.parse(entry.get("pool").asText()));
+            case "for_pool_objects" -> PermguardIdPrefix.forPoolObjects(scope, tenant,
+                    Name.parse(entry.get("pool").asText()), ObjectKind.of(entry.get("object_kind").asText()));
+            default -> throw new AssertionError(entry + " names no prefix constructor");
+        };
+    }
+
+    /**
+     * The SDK generates no name, a server does (D-020): every name {@code Name::generate_v7} makes is read
+     * as a UUID v7 and written back as it is.
+     */
+    @Test
+    void generatedNamesAreReadAsWritten() throws Exception {
+        JsonNode generated = vectors("identifiers.json").get("uuid_v7");
+        assertFalse(generated.isEmpty());
+        for (JsonNode entry : generated) {
+            String input = entry.get("text").asText();
+            var name = Name.parse(input);
+            assertEquals(input, name.toString());
+            assertTrue(name.isUuid(), input);
+        }
+    }
+
+    /** A reference built from parts reads each part back as given: a part holding {@code /} or {@code @} is refused. */
+    @Test
+    void referencesBuiltFromPartsKeepEachPart() {
+        var billing = PermguardId.parse("permguard://acme.com/global/eu-west-1/platform/control-plane/billing");
+        assertEquals("permguard://acme.com/global/eu-west-1/platform/control-plane/billing/tenants/platform"
+                        + "/profile/native/zones/delivery/ledgers/release-pipeline@main",
+                Reference.of(billing, Tenant.PLATFORM, "delivery", "release-pipeline", "main").toString());
+        assertEquals("permguard://acme.com/global/eu-west-1/platform/control-plane/billing/tenants/1048293746102938",
+                Reference.of(billing, Tenant.parse("1048293746102938")).toString());
+        var cases = Map.of(
+                "a ledger without its zone", (Runnable) () -> Reference.of(billing, Tenant.PLATFORM, null, "orphan"),
+                "a ref without a ledger", () -> Reference.of(billing, Tenant.PLATFORM, "delivery", null, "main"),
+                "a zone that names a ledger", () -> Reference.of(billing, Tenant.PLATFORM, "delivery/ledgers/x"),
+                "a ledger that names a ref", () -> Reference.of(billing, Tenant.PLATFORM, "delivery", "x@main"),
+                "a zone on an identity pool", () -> Reference.of(PermguardId.parse(
+                        "permguard://acme.com/global/eu-west-1/platform/identity-pool/default"), Tenant.PLATFORM, "d"));
+        cases.forEach((why, build) -> {
+            var refusal = assertThrows(Refusal.class, build::run, why);
+            assertEquals(Refusal.INVALID_ARGUMENT, refusal.code(), why);
+        });
+        assertEquals(Reason.CATALOG_NAME, assertThrows(Refusal.class,
+                () -> Reference.of(billing, Tenant.PLATFORM, "delivery/ledgers/x")).reason());
+        assertEquals(Reason.CATALOG_NAME, assertThrows(Refusal.class,
+                () -> Reference.of(billing, Tenant.PLATFORM, "delivery", "x@main")).reason());
     }
 
     /** Each form is its own: a text accepted as one of identifier, prefix and reference is refused as the others. */

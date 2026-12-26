@@ -357,9 +357,22 @@ var plane = PermguardId.instance(scope, Tenant.PLATFORM, Kind.CONTROL_PLANE, Nam
 String spiffe = plane.toSpiffe();
 ```
 
+A prefix and a reference are built from the same typed parts, never written by hand.
+`PermguardIdPrefix.forScope`, `forTenant`, `forInstances`, `forPool` and `forPoolObjects` write a prefix's canonical text, and `forInstances` refuses a singleton, below which nothing lies, and a kind only `platform` has under an Account ID.
+A prefix reads back as its parts: `region()`, `tenant()`, `kind()`, `pool()` and `objectKind()`, each `null` where the prefix stops before it.
+`Reference.of` writes a reference from its Plane, its tenant and, as far as it reaches, its zone, ledger and ref, and refuses what `Reference.parse` refuses of the text it writes:
+
+```java
+var everyControlPlane = PermguardIdPrefix.forInstances(scope, Tenant.PLATFORM, Kind.CONTROL_PLANE);
+// permguard://acme.com/global/eu-west-1/platform/control-plane/
+boolean covers = everyControlPlane.covers(plane);
+var ledger = Reference.of(plane, Tenant.PLATFORM, "delivery", "release-pipeline", "main");
+// permguard://acme.com/global/eu-west-1/platform/control-plane/default/tenants/platform/profile/native/zones/delivery/ledgers/release-pipeline@main
+```
+
 An identity pool holds identities, workloads, applications and Identity Sources, and the object kinds of Permguard Enterprise, which the parser reads too.
 Below the tenant, a Control or Data Plane's resource sits in the resource profile `profile/native`, the only one: another profile, none where a zone follows, or `profile/*` is refused, never read as `native`.
-The SDK reads the shared vectors of Permguard's contracts, `identifiers.json`, `selectors.json` and `dpop.json`, in its tests: every identifier, prefix, reference, name and SPIFFE ID they accept or refuse, with its reason, and every construction.
+The SDK reads the shared vectors of Permguard's contracts, `identifiers.json`, `selectors.json` and `dpop.json`, in its tests: every identifier, prefix, reference, name and SPIFFE ID they accept or refuse, with its reason, every construction of an identifier and of a prefix, and every name a server generates, read as written.
 
 ## Compatibility
 

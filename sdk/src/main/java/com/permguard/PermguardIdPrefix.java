@@ -3,8 +3,10 @@
 
 package com.permguard;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Objects;
 
 /**
  * A prefix of Permguard IDs: whole segments ending with {@code /}, from {@code permguard://{org}/{partition}/}
@@ -12,6 +14,11 @@ import java.util.List;
  * Control Plane of {@code platform}. It covers the identifiers strictly below it, segment by segment, never
  * part of a name; its fourth segment, when present, is a tenant, its fifth a kind, and it covers at least
  * one identifier. A text that is not one is refused {@code invalid_argument}, with its {@link Reason}.
+ *
+ * <p>A prefix is built from typed parts, never written by hand: {@link #forScope}, {@link #forTenant},
+ * {@link #forInstances}, {@link #forPool} and {@link #forPoolObjects} write its canonical text, so that
+ * {@code PermguardIdPrefix.forInstances(scope, Tenant.PLATFORM, Kind.CONTROL_PLANE)} is
+ * {@code permguard://acme.com/global/eu-west-1/platform/control-plane/}.
  */
 public final class PermguardIdPrefix {
     private final String text;
@@ -42,6 +49,68 @@ public final class PermguardIdPrefix {
         } catch (Grammar.Invalid invalid) {
             throw Grammar.refused("a prefix", String.valueOf(text), invalid.reason);
         }
+    }
+
+    /** Every identifier created in {@code scope}: {@code …/{region}/}. */
+    public static PermguardIdPrefix forScope(Scope scope) {
+        return write(Objects.requireNonNull(scope, "scope"));
+    }
+
+    /** Every identifier of {@code tenant} in {@code scope}: {@code …/{region}/{tenant}/}. */
+    public static PermguardIdPrefix forTenant(Scope scope, Tenant tenant) {
+        Objects.requireNonNull(scope, "scope");
+        return write(scope, Objects.requireNonNull(tenant, "tenant").toString());
+    }
+
+    /**
+     * Every instance of {@code kind} of {@code tenant}: {@code …/{tenant}/{kind}/}, such as every Control
+     * Plane. Refused {@code invalid_argument} for a singleton, below which nothing lies
+     * ({@link Reason#COVERS_NOTHING}), and for a kind only {@code platform} has under an Account ID
+     * ({@link Reason#PLATFORM_KIND}).
+     */
+    public static PermguardIdPrefix forInstances(Scope scope, Tenant tenant, Kind kind) {
+        Objects.requireNonNull(scope, "scope");
+        Objects.requireNonNull(tenant, "tenant");
+        Objects.requireNonNull(kind, "kind");
+        var prefix = write(scope, tenant.toString(), kind.toString());
+        try {
+            Grammar.kindOf(kind.toString(), tenant);
+            Grammar.check(kind.naming() == Kind.Naming.ALWAYS, Reason.COVERS_NOTHING);
+            return prefix;
+        } catch (Grammar.Invalid invalid) {
+            throw Grammar.refused("a prefix", prefix.text, invalid.reason);
+        }
+    }
+
+    /** Every object of the pool {@code pool} of {@code tenant}: {@code …/identity-pool/{pool}/}. */
+    public static PermguardIdPrefix forPool(Scope scope, Tenant tenant, Name pool) {
+        Objects.requireNonNull(scope, "scope");
+        Objects.requireNonNull(tenant, "tenant");
+        Objects.requireNonNull(pool, "pool");
+        return write(scope, tenant.toString(), Kind.IDENTITY_POOL.toString(), pool.toString());
+    }
+
+    /**
+     * Every object of kind {@code objectKind} of the pool {@code pool}:
+     * {@code …/identity-pool/{pool}/{object-kind}/}.
+     */
+    public static PermguardIdPrefix forPoolObjects(Scope scope, Tenant tenant, Name pool, ObjectKind objectKind) {
+        Objects.requireNonNull(scope, "scope");
+        Objects.requireNonNull(tenant, "tenant");
+        Objects.requireNonNull(pool, "pool");
+        Objects.requireNonNull(objectKind, "objectKind");
+        return write(scope, tenant.toString(), Kind.IDENTITY_POOL.toString(), pool.toString(), objectKind.toString());
+    }
+
+    /** The prefix of {@code scope} and the segments after its region, each already checked, with its canonical text. */
+    private static PermguardIdPrefix write(Scope scope, String... after) {
+        var segments = new ArrayList<String>();
+        segments.add(scope.region());
+        segments.addAll(List.of(after));
+        var text = new StringBuilder(PermguardId.SCHEME)
+                .append(scope.org()).append('/').append(scope.partition()).append('/');
+        for (String segment : segments) text.append(segment).append('/');
+        return new PermguardIdPrefix(text.toString(), scope.org(), scope.partition(), List.copyOf(segments));
     }
 
     /** Whether the segments after a prefix's partition can be followed by more of some identifier. */
@@ -79,6 +148,28 @@ public final class PermguardIdPrefix {
     public String partition() { return partition; }
     /** The segments after the partition: the region, the tenant, the kind, the pool and the object kind, as far as it reaches. */
     public List<String> segments() { return segments; }
+
+    /** The region, the first segment after the partition, {@code null} when the prefix stops before it. */
+    public String region() { return segments.isEmpty() ? null : segments.get(0); }
+
+    /** The tenant, the fourth segment, {@code null} when the prefix stops before it and so covers every tenant. */
+    public Tenant tenant() { return segments.size() > 1 ? Tenant.of(segments.get(1)) : null; }
+
+    /** The kind every identifier it covers is of, the fifth segment, {@code null} when the prefix stops before it. */
+    public Kind kind() { return segments.size() > 2 ? Kind.of(segments.get(2)) : null; }
+
+    /** The pool every identifier it covers lies in, {@code null} unless the prefix reaches below {@code identity-pool/}. */
+    public Name pool() {
+        return kind() == Kind.IDENTITY_POOL && segments.size() > 3 ? Name.read(segments.get(3)) : null;
+    }
+
+    /**
+     * The object kind every identifier it covers is of, {@code null} unless the prefix reaches below
+     * {@code identity-pool/{pool}/}.
+     */
+    public ObjectKind objectKind() {
+        return kind() == Kind.IDENTITY_POOL && segments.size() > 4 ? ObjectKind.of(segments.get(4)) : null;
+    }
 
     @Override
     public String toString() { return text; }
