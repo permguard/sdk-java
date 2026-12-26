@@ -292,18 +292,22 @@ class VectorsTest {
         var cases = Map.of(
                 "a ledger without its zone", (Runnable) () -> Reference.of(billing, Tenant.PLATFORM, null, "orphan"),
                 "a ref without a ledger", () -> Reference.of(billing, Tenant.PLATFORM, "delivery", null, "main"),
-                "a zone that names a ledger", () -> Reference.of(billing, Tenant.PLATFORM, "delivery/ledgers/x"),
-                "a ledger that names a ref", () -> Reference.of(billing, Tenant.PLATFORM, "delivery", "x@main"),
+                "a zone that names a ledger",
+                () -> Reference.of(billing, Tenant.PLATFORM, "delivery/ledgers/release-pipeline"),
+                "a ledger that names a ref",
+                () -> Reference.of(billing, Tenant.PLATFORM, "delivery", "release-pipeline@main"),
                 "a zone on an identity pool", () -> Reference.of(PermguardId.parse(
                         "permguard://acme.com/global/eu-west-1/platform/identity-pool/default"), Tenant.PLATFORM, "d"));
         cases.forEach((why, build) -> {
             var refusal = assertThrows(Refusal.class, build::run, why);
             assertEquals(Refusal.INVALID_ARGUMENT, refusal.code(), why);
         });
+        // Each part is a valid name, so the text written from them is a valid reference: only reading each
+        // part back refuses a zone that carries a ledger and a ledger that carries a ref.
         assertEquals(Reason.CATALOG_NAME, assertThrows(Refusal.class,
-                () -> Reference.of(billing, Tenant.PLATFORM, "delivery/ledgers/x")).reason());
+                () -> Reference.of(billing, Tenant.PLATFORM, "delivery/ledgers/release-pipeline")).reason());
         assertEquals(Reason.CATALOG_NAME, assertThrows(Refusal.class,
-                () -> Reference.of(billing, Tenant.PLATFORM, "delivery", "x@main")).reason());
+                () -> Reference.of(billing, Tenant.PLATFORM, "delivery", "release-pipeline@main")).reason());
     }
 
     /** Each form is its own: a text accepted as one of identifier, prefix and reference is refused as the others. */
